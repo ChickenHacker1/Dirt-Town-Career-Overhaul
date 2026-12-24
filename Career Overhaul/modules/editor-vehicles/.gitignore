@@ -1,0 +1,5 @@
+/build/
+/package/editor_vehicles/*.dll
+/package/editor_vehicles/IMGUI-LICENSE.txt
+/package/editor_vehicles/README.md
+/Editor-Vehicles-*.zip
