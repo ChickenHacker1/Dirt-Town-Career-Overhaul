@@ -5,12 +5,12 @@ The [module index](modules/) lists the exact source commits on this branch.
 
 | Branch | What it contains |
 | --- | --- |
-| [main](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/main/modules) | Source at each module's most recently published full GitHub release, by publication date. Drafts and prereleases are excluded. |
+| [main](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/main/modules) | Published source snapshots and the last verified Nexus download versions. |
 | [development](../) | The latest commits on the individual repositories' `main` branches, alongside the [merge workspace](../merged/). |
 
 ## Module repositories
 
-Each module joins `main` automatically after its first full release. Check the individual release pages for installable packages.
+Each module below joins `main` automatically after its first full GitHub release. For Nexus uploads, follow the [release checklist](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/blob/main/.github/RELEASES.md).
 
 | Source | Releases |
 | --- | --- |
