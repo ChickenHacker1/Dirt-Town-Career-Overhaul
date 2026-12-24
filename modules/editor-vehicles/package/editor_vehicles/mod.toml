@@ -1,0 +1,6 @@
+name = "Editor Vehicles"
+version = "0.1.9"
+description = "Place installed modded vehicles using the map editor's Spawn tool."
+loader = "4.0.6"
+game = ["8bc760ee0dcf"]
+needs = ["editor_vehicles.dll"]

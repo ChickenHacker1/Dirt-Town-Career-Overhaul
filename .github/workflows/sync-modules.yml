@@ -9,6 +9,8 @@ on:
     paths:
       - .github/workflows/sync-modules.yml
       - .github/scripts/sync.py
+      - .github/nexus.json
+      - modules/**
 
 permissions:
   contents: write

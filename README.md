@@ -1,32 +1,13 @@
 # Dirt Town Career Overhaul
 
-Browse the source for Cash Control, Paid Vehicles, Dynamic Missions, Save Manager and Land Ownership in one place.
-The [module index](modules/) lists the exact source commits on this branch.
+[Browse the release source and Nexus downloads](modules/) for Cash Control, Paid Vehicles, New Save Settings and Editor Vehicles.
 
-| Branch | What it contains |
-| --- | --- |
-| [main](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/main/modules) | Source at each module's most recently published full GitHub release, by publication date. Drafts and prereleases are excluded. |
-| [development](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development) | [Current module sources](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development/Career%20Overhaul/modules) and the workspace for merging with Dirt Town Industrial. |
+For installation, use **Main files** on [ChickenHacker’s Nexus Mods profile](https://www.nexusmods.com/profile/ChickenHacker/mods). The module index lists source and download versions separately because a Nexus upload can precede a matching GitHub source release.
 
-## Module repositories
+The [development branch](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development) contains work in progress, including the Dirt Town Industrial merge. Its [module index](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development/Career%20Overhaul/modules) links to the individual repositories.
 
-Each module joins `main` automatically after its first full release. Check the individual release pages for installable packages.
+## Updating releases
 
-| Source | Releases |
-| --- | --- |
-| [Cash Control](https://github.com/ChickenHacker1/Dirt-Town-Cash-Control) | [Cash Control releases](https://github.com/ChickenHacker1/Dirt-Town-Cash-Control/releases) |
-| [Paid Vehicles](https://github.com/ChickenHacker1/Dirt-Town-Paid-Vehicles) | [Paid Vehicles releases](https://github.com/ChickenHacker1/Dirt-Town-Paid-Vehicles/releases) |
-| [Dynamic Missions](https://github.com/ChickenHacker1/Dirt-Town-Dynamic-Missions) | [Dynamic Missions releases](https://github.com/ChickenHacker1/Dirt-Town-Dynamic-Missions/releases) |
-| [Save Manager](https://github.com/ChickenHacker1/Dirt-Town-Save-Manager) | [Save Manager releases](https://github.com/ChickenHacker1/Dirt-Town-Save-Manager/releases) |
-| [Land Ownership](https://github.com/ChickenHacker1/Dirt-Town-Land-Ownership) | [Land Ownership releases](https://github.com/ChickenHacker1/Dirt-Town-Land-Ownership/releases) |
+The [hourly workflow](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/actions/workflows/sync-modules.yml) tracks the most recently published full GitHub releases by publication date. It skips drafts and prereleases, checks each tag against its manifest, and keeps development commits off this branch.
 
-## How updates work
-
-Make module changes in the individual repositories. The [sync workflow](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/actions/workflows/sync-modules.yml)
-checks for updates hourly and replaces the contents of `modules/` with exact Git snapshots.
-It never pushes back to the module repositories. Snapshots preserve any license files in the source repositories.
-Avoid editing generated files or merging `development` into `main`.
-
-To refresh both branches immediately, select **Run workflow** on `main`.
-To add another public module, extend `MODULES` in [the sync script](.github/scripts/sync.py) on `main`.
-Changes to the script or workflow on `main` also trigger a refresh.
+For each new public version, follow the [release checklist](.github/RELEASES.md). Nexus versions and ZIP hashes are recorded after verification. The workflow flags differences between these records and the source versions.

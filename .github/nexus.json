@@ -1,0 +1,28 @@
+{
+  "cash-control": {
+    "name": "Cash Control",
+    "mod_id": 447,
+    "version": "0.3.4",
+    "sha256": "d6b26ba213b68d0363f6b4048838cdcb4b4e3a0b93628af20676ba5fc473b352"
+  },
+  "paid-vehicles": {
+    "name": "Paid Vehicles",
+    "mod_id": 316,
+    "version": "0.4.10",
+    "sha256": "11ebad34cda081f6414adb473a3ca559727a9121bb9303393391b08ee83df49e"
+  },
+  "new-save-settings": {
+    "name": "New Save Settings",
+    "mod_id": 501,
+    "version": "0.2.9",
+    "sha256": "3aa395c2aa727b0076f306c8c41336342b455131480f6d94a0115f9929dcf9b3",
+    "tree": "81bae4f307d4f28fcbeba68555b2e528fb5257dc"
+  },
+  "editor-vehicles": {
+    "name": "Editor Vehicles",
+    "mod_id": 561,
+    "version": "0.1.9",
+    "sha256": "05b36a91651ecb53bbeaf540aabd5ceaaab0e9a0f09f29b1400e5e8a9ec25dd9",
+    "tree": "a2c11ccc42f0a76999ddb3881fc9fa64c57c226a"
+  }
+}

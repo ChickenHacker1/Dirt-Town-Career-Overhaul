@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from urllib.parse import quote
 
@@ -69,19 +70,46 @@ def replace_directory(base, path, replacement):
     raise RuntimeError(f"Missing sync directory {path!r} in {base}. Check the branch layout.")
 
 
+def source_version(oid, folder):
+    manifest = git("show", f"{oid}:package/{folder.replace('-', '_')}/mod.toml")
+    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
+    if not version:
+        raise RuntimeError(f"Missing version in {folder} manifest")
+    return version.group(1)
+
+
 def snapshot(branch, base):
     path = MODULE_PATHS[branch]
     entries = []
-    rows = [f"# Modules on `{branch}`", "", "| Module | Source | Commit |", "| --- | --- | --- |"]
+    public = branch == "main"
+    nexus = json.loads(git("show", f"{base}:.github/nexus.json")) if public else {}
+    if public:
+        rows = ["# Public releases", "", "Nexus versions reflect the last verified **Main files**. "
+                "The source version comes from each checked-in manifest.", "",
+                "| Module | Source version | Nexus download | Source |", "| --- | --- | --- | --- |"]
+    else:
+        rows = [f"# Modules on `{branch}`", "", "| Module | Source | Commit |", "| --- | --- | --- |"]
+
+    def add_release(folder, name, oid, source):
+        version = source_version(oid, folder)
+        download = "—"
+        if folder in nexus:
+            record = nexus[folder]
+            url = f"https://www.nexusmods.com/dirttown/mods/{record['mod_id']}?tab=files"
+            download = f"[`{record['version']}`]({url})"
+            if version != record["version"]:
+                print(f"::warning::{name} source {version} differs from the last verified Nexus file {record['version']}.")
+        rows.append(f"| [{name}](./{folder}/) | `{version}` | {download} | {source} |")
+        entries.append(f"040000 tree {oid}\t{folder}")
+
     for folder, name in MODULES.items():
         repo = f"{OWNER}/Dirt-Town-{name.replace(' ', '-')}"
         url = f"https://github.com/{repo}"
-        if branch == "main":
+        if public:
             tag = latest_release(repo)
             if tag is None:
                 if git("ls-tree", base, "--", f"{path}/{folder}"):
                     raise RuntimeError(f"{repo} no longer lists a full release. Keeping existing snapshots.")
-                rows.append(f"| {name} | [Awaiting first full release]({url}/releases) | — |")
                 continue
             ref = f"refs/tags/{tag}"
             source = f"[`{tag}`]({url}/releases/tag/{quote(tag, safe='')})"
@@ -92,8 +120,22 @@ def snapshot(branch, base):
         commit = fetch(url, ref)
         print(f"{branch}  {repo}  {ref}  {commit}", flush=True)
         oid = git("rev-parse", commit + "^{tree}")
-        entries.append(f"040000 tree {oid}\t{folder}")
-        rows.append(f"| [{name}](./{folder}/) | {source} | [`{commit[:8]}`]({url}/commit/{commit}) |")
+        if public:
+            if source_version(oid, folder) != tag.removeprefix("v"):
+                raise RuntimeError(f"{repo} release {tag} does not match its manifest")
+            add_release(folder, name, oid, f"{source} · [`{commit[:8]}`]({url}/commit/{commit})")
+        else:
+            entries.append(f"040000 tree {oid}\t{folder}")
+            rows.append(f"| [{name}](./{folder}/) | {source} | [`{commit[:8]}`]({url}/commit/{commit}) |")
+
+    # Nexus-only modules have no separate GitHub release ref. Preserve the reviewed source.
+    for folder, record in nexus.items():
+        if folder in MODULES:
+            continue
+        oid = git("rev-parse", "--verify", f"{base}:{path}/{folder}")
+        if oid != record["tree"] or source_version(oid, folder) != record["version"]:
+            raise RuntimeError(f"Verify the {folder} source and update .github/nexus.json before syncing")
+        add_release(folder, record["name"], oid, "Local release source")
 
     index = git("hash-object", "-w", "--stdin", data=("\n".join(rows) + "\n").encode())
     entries.append(f"100644 blob {index}\tREADME.md")
