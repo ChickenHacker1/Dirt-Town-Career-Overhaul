@@ -11,6 +11,8 @@ MODULES = {
     "cash-control": "Cash Control",
     "paid-vehicles": "Paid Vehicles",
     "dynamic-missions": "Dynamic Missions",
+    "save-manager": "Save Manager",
+    "land-ownership": "Land Ownership",
 }
 OWNER = "ChickenHacker1"
 
