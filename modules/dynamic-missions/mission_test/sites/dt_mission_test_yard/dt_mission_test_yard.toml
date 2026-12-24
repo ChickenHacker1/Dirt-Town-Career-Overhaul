@@ -1,0 +1,31 @@
+name = "Dynamic Missions Test Yard"
+
+# Borrow sand from outside both flat test pads.
+recipe = [
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "mission_set", kind = "mission", title = "West pad", brief = "Move one tonne of sand onto the west test pad.", done = "West pad filled.", tracked = true },
+  { tool = "task_add", id = "task:0", kind = "fill", name = "dt_test_west_fill", sheet = "Fill the west pad, {}", bill = "West pad completed", pay = 100, x = 48, z = 88, sx = 8, sz = 8, yaw_deg = 0, material = "sand", tonnes = 1 },
+  { tool = "mission_set", mission = 1, kind = "mission", title = "East pad", brief = "Move one tonne of sand onto the east test pad.", done = "East pad filled.", tracked = false },
+  { tool = "task_add", mission = 1, id = "task:1", kind = "fill", name = "dt_test_east_fill", sheet = "Fill the east pad, {}", bill = "East pad completed", pay = 200, x = 80, z = 88, sx = 8, sz = 8, yaw_deg = 0, material = "sand", tonnes = 1 },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [
+  { material = "sand", thickness = 30, density = 1 },
+]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [64.0, 70.0]
+yaw = 0
+
+[[large_loader]]
+x = 60.0
+z = 64.0
+yaw_deg = 0

@@ -1,0 +1,32 @@
+name = "Dynamic Missions Payout Test Yard"
+
+recipe = [
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "task_add", id = "task:0", kind = "find", name = "Dozer seat", machine = "dozer", sheet = "Get into the dozer", bill = "Dozer test payout", pay = 100 },
+  { tool = "mission_set", kind = "mission", title = "API Smoke - Paid Dozer", brief = "Sit in the dozer after accepting to earn the test payout.", tracked = true },
+  { tool = "task_add", mission = 1, id = "task:1", kind = "level", name = "Reject pad", x = 72, z = 86, sx = 8, sz = 8, height = 31, tolerance = 0.2, share = 0.95 },
+  { tool = "mission_set", mission = 1, kind = "mission", title = "API Smoke - Reject", brief = "A pending offer for the rejection test.", tracked = false },
+  { tool = "task_add", mission = 2, id = "task:2", kind = "level", name = "Unlock pad", x = 56, z = 100, sx = 8, sz = 8, height = 31, tolerance = 0.2, share = 0.95 },
+  { tool = "mission_set", mission = 2, kind = "mission", title = "API Smoke - Unlock", brief = "This offer becomes pending after the API unlock.", tracked = false },
+  { tool = "task_add", mission = 3, id = "task:3", kind = "level", name = "Locked pad", x = 72, z = 100, sx = 8, sz = 8, height = 31, tolerance = 0.2, share = 0.95 },
+  { tool = "mission_set", mission = 3, kind = "mission", title = "API Smoke - Keep Locked", brief = "This mission stays locked throughout the test.", tracked = false },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [{ material = "dirt", thickness = 30, density = 1 }]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [64.0, 70.0]
+yaw = 0
+
+[dozer]
+x = 64.0
+z = 66.0
+yaw_deg = 90

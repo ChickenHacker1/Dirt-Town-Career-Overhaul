@@ -1,0 +1,4 @@
+name = "Dynamic Missions Test Yard"
+version = "0.1.0"
+description = "Two paid native fill tasks for testing mission tracking and reload behavior."
+loader = "2.4.0"

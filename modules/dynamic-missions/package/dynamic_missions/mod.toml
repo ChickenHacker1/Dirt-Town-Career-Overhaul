@@ -1,0 +1,13 @@
+name = "Dynamic Missions"
+version = "0.1.77"
+description = "Author missions in the editor. Gameplay requires Save Manager 0.1.2."
+loader = "4.1.1"
+game = ["8bc760ee0dcf"]
+needs = ["dynamic_missions.dll"]
+events = ["frame"]
+
+[[setting]]
+name = "enable mission land ownership"
+default = "on"
+help = "Automatically grant access to parcels that overlap active jobs when Land Ownership is installed."
+

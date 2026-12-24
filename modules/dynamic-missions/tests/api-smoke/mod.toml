@@ -1,0 +1,12 @@
+name = "Dynamic Missions API Smoke Test"
+version = "0.1.0"
+description = "Exercise the Dynamic Missions API on the dedicated smoke-test site."
+loader = "4.0.6"
+game = ["8bc760ee0dcf"]
+events = ["frame"]
+needs = ["dt_mission_api_smoke.dll"]
+
+[[setting]]
+name = "run API smoke test"
+default = "off"
+help = "Set to on to run once on a fresh Dynamic Missions API Test Yard save."

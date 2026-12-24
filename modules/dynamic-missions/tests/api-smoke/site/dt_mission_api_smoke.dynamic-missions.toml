@@ -1,0 +1,15 @@
+format = 1
+dynamic_mission_ids = [0, 1, 2, 3]
+api_unlock_mission_ids = [2, 3]
+
+[requirements.0]
+vehicle_categories = []
+
+[requirements.1]
+vehicle_categories = []
+
+[requirements.2]
+vehicle_categories = []
+
+[requirements.3]
+vehicle_categories = []
