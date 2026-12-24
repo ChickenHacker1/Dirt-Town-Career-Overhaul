@@ -15,6 +15,7 @@ MODULES = {
     "land-ownership": "Land Ownership",
 }
 OWNER = "ChickenHacker1"
+MODULE_PATHS = {"main": "modules", "development": "Career Overhaul/modules"}
 
 
 def git(*args, data=None):
@@ -54,7 +55,22 @@ def tree(entries):
     return git("mktree", "-z", data="".join(entry + "\0" for entry in entries).encode())
 
 
+def replace_directory(base, path, replacement):
+    """Rebuild only the trees along an existing path, preserving every sibling."""
+    name, _, remaining = path.partition("/")
+    entries = git("ls-tree", "-z", base).split("\0")
+    for i, entry in enumerate(entries):
+        metadata, _, filename = entry.partition("\t")
+        if filename == name and metadata.startswith("040000 tree "):
+            if remaining:
+                replacement = replace_directory(metadata.split()[2], remaining, replacement)
+            entries[i] = f"040000 tree {replacement}\t{name}"
+            return tree(filter(None, entries))
+    raise RuntimeError(f"Missing sync directory {path!r} in {base}. Check the branch layout.")
+
+
 def snapshot(branch, base):
+    path = MODULE_PATHS[branch]
     entries = []
     rows = [f"# Modules on `{branch}`", "", "| Module | Source | Commit |", "| --- | --- | --- |"]
     for folder, name in MODULES.items():
@@ -63,7 +79,7 @@ def snapshot(branch, base):
         if branch == "main":
             tag = latest_release(repo)
             if tag is None:
-                if git("ls-tree", base, "--", f"modules/{folder}"):
+                if git("ls-tree", base, "--", f"{path}/{folder}"):
                     raise RuntimeError(f"{repo} no longer lists a full release. Keeping existing snapshots.")
                 rows.append(f"| {name} | [Awaiting first full release]({url}/releases) | — |")
                 continue
@@ -81,22 +97,18 @@ def snapshot(branch, base):
 
     index = git("hash-object", "-w", "--stdin", data=("\n".join(rows) + "\n").encode())
     entries.append(f"100644 blob {index}\tREADME.md")
-    # Preserve all other top-level entries and import the original trees byte for byte.
-    root = [entry for entry in git("ls-tree", "-z", base).split("\0")
-            if entry and entry.split("\t", 1)[1] != "modules"]
-    root.append(f"040000 tree {tree(entries)}\tmodules")
-    return tree(root)
+    return replace_directory(base, path, tree(entries))
 
 
 def sync(push):
     updates = []
-    for branch in ("main", "development"):
+    for branch, path in MODULE_PATHS.items():
         base = git("rev-parse", "--verify", f"refs/remotes/origin/{branch}")
         result = snapshot(branch, base)
         if result == git("rev-parse", base + "^{tree}"):
             print(f"{branch} is up to date.")
             continue
-        print(git("diff", "--stat", "--no-ext-diff", base, result, "--", "modules"))
+        print(git("diff", "--stat", "--no-ext-diff", base, result, "--", path))
         if push:
             message = "Sync published module releases" if branch == "main" else "Sync module main branches"
             commit = git("commit-tree", result, "-p", base, "-m", message)

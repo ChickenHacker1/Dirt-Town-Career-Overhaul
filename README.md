@@ -6,7 +6,7 @@ The [module index](modules/) lists the exact source commits on this branch.
 | Branch | What it contains |
 | --- | --- |
 | [main](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/main/modules) | Source at each module's most recently published full GitHub release, by publication date. Drafts and prereleases are excluded. |
-| [development](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development/modules) | The latest commits on the individual repositories' `main` branches, including changes awaiting release. |
+| [development](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development) | [Current module sources](https://github.com/ChickenHacker1/Dirt-Town-Career-Overhaul/tree/development/Career%20Overhaul/modules) and the workspace for merging with Dirt Town Industrial. |
 
 ## Module repositories
 
