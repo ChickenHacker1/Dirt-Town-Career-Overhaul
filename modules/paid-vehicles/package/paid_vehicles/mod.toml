@@ -1,0 +1,36 @@
+name = "Paid Vehicles"
+version = "0.3.13"
+description = "Buy and dispatch equipment and sell owned vehicles at the Forward Station."
+loader = "4.0.1"
+game = ["25c710534b58"]
+events = ["frame"]
+
+[[setting]]
+name = "price catalog"
+default = "Alt+V"
+help = "Open or close the price catalog. Opening refreshes definitions."
+
+[[setting]]
+name = "next quote"
+default = "Alt+N"
+help = "Show the next machine or attachment."
+
+[[setting]]
+name = "station preview"
+default = "off"
+help = "Enable the single-player dispatch filter test. Requires restarting Dirt Town."
+
+[[setting]]
+name = "preview vehicle rows"
+default = "dozer"
+help = "Comma-separated native vehicle IDs to show in the dispatch test. Restarts apply changes. Use an unknown ID to test a fleet with no vehicles."
+
+[[setting]]
+name = "vehicles shop"
+default = "on"
+help = "Show the Paid Vehicles catalogs in the Forward Station Shop. Requires restarting Dirt Town."
+
+[[setting]]
+name = "vehicle ownership"
+default = "on"
+help = "Use Paid Vehicles ownership for single-player dispatch and honor each map's vehicle entry setting."
