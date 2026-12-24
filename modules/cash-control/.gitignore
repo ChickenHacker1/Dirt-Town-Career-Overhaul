@@ -1,0 +1,7 @@
+/build/
+/Cash-Control-*.zip
+*.dll
+*.lib
+*.exp
+*.obj
+__pycache__/

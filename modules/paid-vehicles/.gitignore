@@ -1,0 +1,11 @@
+/build/
+/Paid-Vehicles-*.zip
+
+.vs/
+*.dll
+*.exe
+*.exp
+*.ilk
+*.lib
+*.obj
+*.pdb
