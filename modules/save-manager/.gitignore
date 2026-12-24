@@ -1,0 +1,12 @@
+build/
+/Save-Manager-*.zip
+.vs/
+*.dll
+*.exe
+*.ilk
+*.pdb
+*.pyc
+*.obj
+*.exp
+*.lib
+__pycache__/

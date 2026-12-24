@@ -1,0 +1,7 @@
+name = "Save Manager"
+version = "0.1.13"
+description = "Manage new sites, checkpoints and persistent mod records."
+loader = "4.1.1"
+game = ["8bc760ee0dcf"]
+needs = ["save_manager.dll"]
+events = ["frame"]
