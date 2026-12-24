@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <string_view>
 
 namespace framework::gui {
@@ -180,6 +181,13 @@ inline bool paper_button(const char* label, ImVec2 size = {}, PaperAction action
     return clicked;
 }
 
+inline void paper_status(std::string_view text) {
+    if (text.empty()) return;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text.data(), text.data() + text.size());
+    ImGui::PopTextWrapPos();
+}
+
 inline void paper_heading(const char* label, PaperTypography type = {}, float emphasis = 1.24f) {
     ImGui::PushFont(type.bold, ImGui::GetStyle().FontSizeBase * emphasis);
     ImGui::TextUnformatted(label);
@@ -329,6 +337,44 @@ inline bool paper_choice_field(const char* label, const char* const* options, si
     }
     ImGui::PopID();
     return changed;
+}
+
+enum class NameDialogResult { idle, open, confirmed, canceled };
+
+// The buffer holds the draft while the dialog is open. Use it only on confirmation.
+inline NameDialogResult paper_name_dialog(const char* button, const char* title, const char* field,
+                                          const char* confirm, char* draft, size_t capacity) {
+    const auto id = std::string("###dt_name_dialog_") + std::to_string(ImGui::GetID(button));
+    if (paper_button(button)) {
+        draft[0] = '\0';
+        ImGui::OpenPopup(id.c_str());
+    }
+    if (!ImGui::IsPopupOpen(id.c_str())) return NameDialogResult::idle;
+    const auto& viewport = *ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport.GetWorkCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(330.f * paper_scale(), viewport.WorkSize.x * 0.9f), 0}, ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings |
+                                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
+        return NameDialogResult::open;
+    paper_heading(title, {});
+    paper_rule();
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    paper_text_field(field, draft, capacity);
+    paper_rule();
+    const bool valid = std::string_view(draft).find_first_not_of(" \t") != std::string_view::npos;
+    const bool canceled = paper_button("Cancel") ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, ImGuiKeyOwner_Any);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!valid);
+    const bool confirmed = paper_button(confirm, {}, PaperAction::primary);
+    ImGui::EndDisabled();
+    if (canceled || confirmed) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (canceled) {
+        draft[0] = '\0';
+        return NameDialogResult::canceled;
+    }
+    return confirmed ? NameDialogResult::confirmed : NameDialogResult::open;
 }
 
 class PaperSettingsBody {

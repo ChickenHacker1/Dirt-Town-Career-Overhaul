@@ -41,6 +41,104 @@ int quote_price(const Catalog& catalog, std::string_view id) {
     return quote->price;
 }
 
+void verify_mounted_and_towed_prices(const fs::path& directory) {
+    const auto root = directory / "format2";
+    const auto pack = root / "tool_pack";
+    fs::create_directories(pack);
+    std::string manifest = "format = 2\nid = 'tool_pack'\n";
+    const auto add = [&](std::string id, std::string_view definition) {
+        manifest += "[[item]]\nid = '" + id + "'\nfile = '" + id + ".toml'\n";
+        write(pack / (id + ".toml"), definition);
+    };
+    add("dig", "[s_pins]\n[bucket]\nload_half_width = 1.0\nlip_z = 1.5\nback_z = -0.5\nwall_height = 0.5\n");
+    add("host", "[[seat]]\n[[body]]\nname = 'godet'\n[coupler]\nbody = 'godet'\nstart = 'dig'\n");
+    add("fixed", "[[seat]]\n[[body]]\nname = 'boom'\n[[body]]\nname = 'stick'\n[[body]]\nname = 'bucket'\n");
+    add("grapple", "[[seat]]\n[[body]]\nname = 'fleche'\n[[body]]\nname = 'bras'\n");
+    add("other_host", "[[seat]]\n[[body]]\nname = 'bras'\n[bracket]\nstart = 'dig'\n");
+    add("adapter", "[s_pins]\n[coupler]\n");
+    add("grip", "[s_pins]\n[catch]\n");
+    add("tip", "[drawbar]\n[[container]]\n");
+    add("ordinary", "name = 'Crusher support trailer'\n[tow_eye]\n[[container]]\n");
+    add("plant", "name = 'Mobile plant'\n[tow_eye]\n[[container]]\n[[jaw]]\n");
+    add("loose", "[[body]]\n[[jaw]]\n");
+    write(pack / "mod.toml", manifest);
+    const auto defaults = directory / "format2_prices.toml";
+    const auto personal = directory / "format2_personal.toml";
+    write(defaults, "[prices]\nloader = 75000\ntrailer = 16000\n");
+    const auto base = scan({root}, defaults);
+    assert(base.warnings.empty() && base.entries.size() == 10);
+    for (const auto& quote : base.entries) {
+        if (quote.item == "host" || quote.item == "fixed" || quote.item == "grapple")
+            assert(quote.category == "excavator");
+        if (quote.item == "other_host") assert(quote.category == "loader");
+        if (quote.item == "adapter") assert(quote.category == "attachment");
+    }
+    assert(quote_price(base, "dig") > 0 && quote_price(base, "dig") < 4500);
+    expect_price(base, "grip", 28000, "claw");
+    expect_price(base, "tip", 16000, "trailer");
+    expect_price(base, "ordinary", 16000, "trailer");
+    expect_price(base, "plant", 95000, "crusher");
+    const auto measured = read_vehicle_measurements(root, {"host", "other_host", "dig", "tip", "plant"});
+    assert(measured.size() == 1 && measured.at("host").size == 2.0);
+    const StationRow rows[]{{"dig", nullptr, 0, 0x101}, {"grip", nullptr, 0, 0x101},
+                            {"tip", nullptr, 0, 0x102}, {"plant", nullptr, 0, 0x102}};
+    const auto check_shop = [&](const Catalog& quotes) {
+        const auto offers = shop_offers({rows, std::size(rows)}, 0, quotes);
+        assert(offers.size() == std::size(rows));
+        for (const auto& offer : offers) assert(offer.price == quote_price(quotes, offer.id));
+        assert(offers[0].kind == EquipmentKind::attachment && offers[0].category == "bucket");
+        assert(offers[2].kind == EquipmentKind::trailer && offers[2].category == "trailer");
+    };
+    check_shop(base);
+    write(pack / "mod.toml", manifest + "# paid-vehicles: dig = 9180\n# paid-vehicles: plant = 125000\n");
+    write(pack / "paid-vehicles.toml", "[prices]\ntip = 23100\n");
+    const auto author = scan({root}, defaults);
+    expect_price(author, "dig", 9180, "author price");
+    expect_price(author, "plant", 125000, "author price");
+    expect_price(author, "tip", 23100, "author price");
+    check_shop(author);
+    write(personal, "[overrides.tool_pack]\ndig = 7654\ntip = 23456\nplant = 101001\n");
+    PriceTuning tuning;
+    tuning.values[static_cast<size_t>(PriceControl::scale)] = 2;
+    const EquipmentPricing source({root}, defaults, personal);
+    auto quotes = source.quote(tuning);
+    expect_price(quotes, "dig", 7654, "player override");
+    expect_price(quotes, "tip", 23456, "player override");
+    expect_price(quotes, "plant", 101001, "player override");
+    check_shop(quotes);
+    EquipmentPriceRules rules;
+    rules.honor_external = false;
+    rules.exact = {{"tip", 20100}};
+    quotes = source.quote(tuning, rules);
+    expect_price(quotes, "tip", 20100, "map price");
+    expect_price(quotes, "plant", 190000, "crusher");
+    assert(quote_price(quotes, "dig") == 2 * quote_price(base, "dig"));
+    check_shop(quotes);
+    const StationRow wrong_kind{"dig", nullptr, 0, 0x102};
+    assert(shop_offers({&wrong_kind, 1}, 0, base).front().price == 16000);
+    std::puts("S-pin tools, drawbars, tow eyes, jaw crushers and override precedence passed.");
+}
+
+void verify_shared_station_id() {
+    Catalog catalog;
+    catalog.entries = {{"single", "mini", "Mini", "test", "excavator", 65716},
+                       {"bundle", "mini", "Mini", "test", "excavator", 65716}};
+    const StationRow row{"mini", nullptr, 0, 0x100};
+    const auto check = [&](std::string_view category, int price) {
+        const auto offers = shop_offers({&row, 1}, 0, catalog);
+        assert(offers.size() == 1 && offers.front().category == category && offers.front().price == price);
+    };
+    check("excavator", 65716);
+    catalog.entries.back().price = 90000;
+    check("excavator", 25000);
+    catalog.equipment_prices.exact = {{"mini", 72000}};
+    check("excavator", 72000);
+    catalog.equipment_prices.exact.clear();
+    catalog.entries.back().category = "loader";
+    catalog.entries.push_back({"third", "mini", "Mini", "test", "excavator", 65716});
+    check("vehicle", 25000);
+}
+
 void verify_tuning(const fs::path& directory) {
     const auto root = directory / "tuning-fixtures";
     const auto pack = root / "tuning_pack";
@@ -324,5 +422,7 @@ int main() {
     assert(read_vehicle_measurements(local, {"extra_tool"}).empty());
     assert(stock_vehicle_measurement("dozer")->size == 4.08);
     assert(!stock_vehicle_measurement("unknown"));
+    verify_mounted_and_towed_prices(fixture.path);
+    verify_shared_station_id();
     verify_tuning(fixture.path);
 }

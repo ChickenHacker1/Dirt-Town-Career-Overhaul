@@ -26,12 +26,13 @@ inline bool game_is(const MLApi& loader, const char* id) {
 }
 
 inline MLImGui capture_native(const MLApi& loader) {
+    const bool latest = game_is(loader, "8bc760ee0dcf");
     const bool current = game_is(loader, "25c710534b58");
-    if (!current && !game_is(loader, "3c3449b46d64")) return {};
-    const uint32_t context_rva = current ? 0x21B18E8 : 0x21B08E8;
-    const uint32_t allocator_rva = current ? 0x1C35558 : 0x1C34538;
-    const uint32_t free_rva = current ? 0x1C35550 : 0x1C34530;
-    const uint32_t allocator_user_rva = current ? 0x21B1960 : 0x21B0960;
+    if (!latest && !current && !game_is(loader, "3c3449b46d64")) return {};
+    const uint32_t context_rva = latest ? 0x22BA728 : current ? 0x21B18E8 : 0x21B08E8;
+    const uint32_t allocator_rva = latest ? 0x1D25678 : current ? 0x1C35558 : 0x1C34538;
+    const uint32_t free_rva = latest ? 0x1D25670 : current ? 0x1C35550 : 0x1C34530;
+    const uint32_t allocator_user_rva = latest ? 0x22BA7A0 : current ? 0x21B1960 : 0x21B0960;
     auto* context = *reinterpret_cast<ImGuiContext* const*>(loader.game + context_rva);
     if (!context || !context->WithinFrameScope || !context->IO.Fonts) return {};
     MLImGui gui{};

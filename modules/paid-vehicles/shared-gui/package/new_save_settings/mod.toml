@@ -1,0 +1,7 @@
+name = "New Save Settings"
+version = "0.2.9"
+description = "Brings settings from compatible mods together when starting a new save."
+loader = "4.0.6"
+game = ["8bc760ee0dcf"]
+needs = ["dirt_town_shared_gui.dll"]
+events = []

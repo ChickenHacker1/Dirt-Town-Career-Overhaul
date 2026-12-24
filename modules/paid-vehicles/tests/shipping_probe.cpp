@@ -1,7 +1,7 @@
 #include <modloader.h>
 #include "../catalog.hpp"
 #include "../package/paid_vehicles/paid_vehicles_api.h"
-#include "../framework/cash_control_api.h"
+#include "../../save-manager/package/save_manager/save_manager_api.h"
 #include "../framework/gui/new_save_api.h"
 
 #include <algorithm>
@@ -113,15 +113,6 @@ void check_export(HMODULE module) {
     assert(placed->set_access(0, "dozer", "mission_dozer", PV_VEHICLE_ACCESS_FORCE_ALLOW) == PV_PLACED_VEHICLE_UNAVAILABLE);
 }
 
-void check_cash_export(HMODULE module) {
-    const auto get = reinterpret_cast<CCGetCashApiFn>(GetProcAddress(module, "CCGetCashApi"));
-    assert(get && !get(2));
-    const auto* cash = get(CC_CASH_API_V1);
-    double* balance = nullptr;
-    assert(cash && cash->size == sizeof(CCCashApi) && cash->version == CC_CASH_API_V1);
-    assert(cash->balance_slot(0, &balance) == CC_CASH_UNMANAGED && !balance);
-}
-
 const DTNewSaveProvider& checked_provider(HMODULE module, std::string_view expected_id) {
     const auto registration = reinterpret_cast<DTRegisterNewSaveSettingsFn>(
         GetProcAddress(module, "DTRegisterNewSaveSettings"));
@@ -179,7 +170,7 @@ void reset() {
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    assert(argc == 3 || argc == 4 || argc == 5 || argc == 6);
+    assert(argc == 3);
     const auto exe = CreateFileW(argv[1], GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     assert(exe != INVALID_HANDLE_VALUE);
@@ -203,9 +194,9 @@ int wmain(int argc, wchar_t** argv) {
     assert(bind);
     MLApi api{};
     api.version = ML_API_VERSION;
-    api.loader_version = "4.0.1";
+    api.loader_version = "4.1.2";
     api.game = const_cast<uint8_t*>(game);
-    api.game_id = "25c710534b58";
+    api.game_id = "8bc760ee0dcf";
     api.engine = 1;
     api.Log = &log;
     api.HookCall = &hook;
@@ -218,7 +209,7 @@ int wmain(int argc, wchar_t** argv) {
     write_fixture(config, "directory blocked by fixture file");
     auto paid = load(argv[2]);
     check_export(paid);
-    assert(registrations["paid_vehicles"] == 32 && tuning_creation_warnings == 1);
+    assert(registrations["paid_vehicles"] == 41 && tuning_creation_warnings == 1);
     assert(resolve_price_tuning(read_global_pricing(tuning, warnings)).values == defaults.values);
     assert(read_fixture(config) == "directory blocked by fixture file");
     assert(FreeLibrary(paid));
@@ -228,22 +219,33 @@ int wmain(int argc, wchar_t** argv) {
     warnings.clear();
     paid = load(argv[2]);
     check_export(paid);
-    assert(registrations["paid_vehicles"] == 32 && subscriptions["paid_vehicles"] == 1);
-    assert(chain.at(0x9091DF).target == 0xF5D1B0);
-    assert(chain.at(0x9095B1).target == 0xB0FCE0);
-    for (const uint32_t deferred : {0x1296867, 0x128552A, 0x1285E1D,
-                                    0x1297E3F, 0x1281D03, 0x12824D0}) assert(!chain.count(deferred));
-    for (const uint32_t call : {0x8EB689, 0x1297E57, 0x129687F, 0x1296295}) assert(!chain.count(call));
+    assert(registrations["paid_vehicles"] == 41 && subscriptions["paid_vehicles"] == 1);
+    assert(chain.at(0xD741E1).target == 0xD54D70 && chain.at(0xC26124).target == 0xD54D70);
+    auto provider = reinterpret_cast<SMGetProviderFn>(GetProcAddress(paid, "SMGetProvider"));
+    SMApi old{};
+    old.version = SM_API_VERSION;
+    old.size = sizeof(old);
+    assert(provider && !provider(nullptr) && !provider(&old));
+    for (const uint32_t managed : {0x99206C, 0x99878A, 0xFD1281, 0x10E0365, 0x10E0A73, 0x96A039, 0x96A478})
+        assert(!chain.count(managed));
+    for (const uint32_t call : {0xC266C4, 0x10BECAB, 0x10BF8CA}) assert(chain.at(call).target == 0x10BE590);
+    for (const uint32_t call : {0xC26B81, 0x10A3572}) assert(chain.at(call).target == 0xD553B0);
+    assert(chain.at(0x137540B).target == 0x1355BC0);
+    assert(chain.at(0x1371323).target == 0x134D8F0 && chain.at(0x13731DA).target == 0x134D8F0);
+    assert(chain.at(0x1362913).target == 0x13417D0 && chain.at(0x13638A6).target == 0x133ECA0);
+    for (const uint32_t deferred : {0x12EAF44, 0x12D101E, 0x12D22BB,
+                                    0x12EC62C, 0x12D4CC2, 0x12D546A}) assert(!chain.count(deferred));
+    for (const uint32_t call : {0x93F0A7, 0x12EC63F, 0x12EAF57, 0x12E93FE}) assert(!chain.count(call));
     const auto map = folder / L"custom.toml";
     write_fixture(map, "name = 'New Save fixture'\n");
     write_fixture(map_pricing_path(map),
                   "version = 1\nmap_only_ownership = true\nrestrict_unowned_vehicle_access = true\n"
                   "resale_percentage = 42\n[tuning]\nscale = 1.75\n");
     check_vehicle_settings(paid, map);
-    for (const uint32_t entry : {0x11FC757, 0x11FC77B, 0x907445, 0x9075CE, 0x9075DB, 0x9071F0, 0x9074B0,
-                                 0x907587, 0x1161A9C}) assert(chain.count(entry));
-    assert(chain.at(0x1160206).target == 0xCEC800 && !chain.count(0x12F490C));
-    assert(!chain.count(0x906A15) && !chain.count(0x109C03F) && !chain.count(0xF5401D) && !chain.count(0xF5410E));
+    for (const uint32_t entry : {0x124CE67, 0x124CE8B, 0x968510, 0x968409, 0x9684F9, 0x968246, 0x9684C3,
+                                 0x968587, 0x9685C1, 0x11B53F5}) assert(chain.count(entry));
+    assert(chain.at(0x11B3F68).target == 0xD5E710 && !chain.count(0x136F421));
+    assert(!chain.count(0x967B28) && !chain.count(0x10EC718) && !chain.count(0xFAE520) && !chain.count(0xFAFFC1));
     const auto generated = read_fixture(tuning);
     assert(generated.find("\nmode = \"map first, global fallback\"\n") != std::string::npos);
     const auto settings = read_global_pricing(tuning, warnings);
@@ -258,21 +260,21 @@ int wmain(int argc, wchar_t** argv) {
     reset();
     api.engine = 0;
     paid = load(argv[2]);
-    assert(registrations["paid_vehicles"] == 33 && subscriptions.empty() && chain.count(0x9121F6));
+    assert(registrations["paid_vehicles"] == 42 && subscriptions.empty() && chain.count(0x974646));
     assert(FreeLibrary(paid));
 
     reset();
     api.engine = 1;
     setting_disabled = "vehicles shop";
     paid = load(argv[2]);
-    assert(registrations["paid_vehicles"] == 18 && !chain.count(0x91C1C5) && !chain.count(0x1160206));
+    assert(registrations["paid_vehicles"] == 13 && !chain.count(0x97DF84) && !chain.count(0x11B3F68));
     assert(FreeLibrary(paid));
     setting_disabled = {};
 
     reset();
     setting_disabled = "vehicle ownership";
     paid = load(argv[2]);
-    assert(registrations["paid_vehicles"] == 28 && !chain.count(0x1160206));
+    assert(registrations["paid_vehicles"] == 29 && !chain.count(0x11B3F68));
     assert(FreeLibrary(paid));
     setting_disabled = {};
 
@@ -295,96 +297,5 @@ int wmain(int argc, wchar_t** argv) {
     assert(chain.empty() && subscriptions.empty() && !fs::exists(tuning));
     assert(FreeLibrary(paid));
 
-    if (argc == 4 || argc == 5) {
-        reset();
-        api.game_id = "25c710534b58";
-        const auto standalone = load(argv[3]);
-        check_cash_export(standalone);
-        const size_t cash_hooks = GetProcAddress(standalone, "DTRegisterNewSaveSettings") ? 12 : 17;
-        assert(registrations["cash_control"] == cash_hooks && !registrations.count("paid_vehicles") && !chain.count(0x1297E3F));
-        checked_provider(standalone, "cash_control");
-        assert(chain.count(0xACA8CF) && chain.count(0xAAE0B2) && chain.count(0x98C739));
-        assert(FreeLibrary(standalone));
-
-        for (const bool cash_first : {false, true}) {
-            reset();
-            const auto first = load(cash_first ? argv[3] : argv[2]);
-            const auto second = load(cash_first ? argv[2] : argv[3]);
-            check_cash_export(cash_first ? first : second);
-            const auto vehicles = cash_first ? second : first;
-            check_export(vehicles);
-            assert(GetProcAddress(vehicles, "PVGetCashGroup"));
-            assert(registrations["cash_control"] == cash_hooks && registrations["paid_vehicles"] == 32);
-            check_vehicle_settings(vehicles, map);
-            checked_provider(cash_first ? first : second, "cash_control");
-            assert(chain.count(0x909591) && chain.count(0x846CA5));
-            assert(chain.at(0x930614).target == 0x909040 && chain.at(0x9091DF).target == 0xF5D1B0);
-            assert(FreeLibrary(second));
-            assert(FreeLibrary(first));
-        }
-        std::puts("Cash Control registered standalone and alongside Paid Vehicles in both load orders.");
-        if (argc == 5) {
-            std::array<int, 3> order{2, 3, 4};
-            do {
-                reset();
-                std::array<HMODULE, 5> loaded{};
-                for (const int index : order) loaded[index] = load(argv[index]);
-                assert(registrations["dirt_town_shared_gui"] == 5);
-                assert(registrations["cash_control"] == cash_hooks && registrations["paid_vehicles"] == 32);
-                const auto get = reinterpret_cast<DTGetNewSaveRuntimeFn>(
-                    GetProcAddress(loaded[4], "DTGetNewSaveRuntime"));
-                assert(get && !get(0) && get(DT_NEW_SAVE_RUNTIME_V1) && !get(DT_NEW_SAVE_RUNTIME_V1)->launch_draft("paid_vehicles"));
-                const auto bridge = reinterpret_cast<DTGetNewSaveProviderFn>(
-                    GetProcAddress(loaded[4], "DTGetNewSaveProvider"));
-                assert(bridge && bridge(DT_NEW_SAVE_V1)->can_host());
-                assert(std::string_view(bridge(DT_NEW_SAVE_V1)->module_id) < "cash_control");
-                check_vehicle_settings(loaded[2], map);
-                checked_provider(loaded[3], "cash_control");
-                for (auto index = order.rbegin(); index != order.rend(); ++index) assert(FreeLibrary(loaded[*index]));
-            } while (std::next_permutation(order.begin(), order.end()));
-            std::puts("The shared runtime and both providers loaded in all six orders.");
-        }
-    }
-
-    if (argc == 6) {
-        reset();
-        api.game_id = "25c710534b58";
-        const auto missions = load(argv[3]);
-        const auto parcels = load(argv[4]);
-        const auto gravel = load(argv[5]);
-        assert(registrations["land_ownership"] == 17);
-        assert(chain.count(0x1090E08) && chain.count(0x1068664));
-        assert(registrations["dynamic_missions"] == 20);
-        assert(registrations["gravel_inbound"] > 10);
-        for (const uint32_t shared : {0x930614, 0xF71224, 0x1090DCA, 0x10914A3, 0x91C1C5, 0x9095B1})
-            assert(chain.count(shared) && chain.at(shared).newest != game + chain.at(shared).target);
-        paid = load(argv[2]);
-        assert(registrations["paid_vehicles"] == 32 && subscriptions["paid_vehicles"] == 1);
-        check_export(paid);
-        assert(FreeLibrary(paid));
-        assert(FreeLibrary(gravel));
-        assert(FreeLibrary(parcels));
-        assert(FreeLibrary(missions));
-        reset();
-        paid = load(argv[2]);
-        const auto parcels_after = load(argv[4]);
-        const auto missions_after = load(argv[3]);
-        const auto gravel_after = load(argv[5]);
-        assert(registrations["paid_vehicles"] == 32 && registrations["dynamic_missions"] == 20 &&
-               registrations["land_ownership"] == 17);
-        assert(chain.count(0xAAE08E) && chain.count(0xAAE0B2) && chain.count(0x98E929));
-        assert(registrations["gravel_inbound"] > 10 && chain.count(0x91C1C5) && !chain.count(0x12F490C));
-        assert(FreeLibrary(gravel_after));
-        assert(FreeLibrary(missions_after));
-        assert(FreeLibrary(parcels_after));
-        assert(FreeLibrary(paid));
-        std::puts("Paid Vehicles, Gravel Inbound, and the editor mods registered in both load orders.");
-    }
-
-    FreeLibrary(loader);
-    UnmapViewOfFile(game);
-    CloseHandle(mapping);
-    CloseHandle(exe);
-    std::puts("Startup tuning creation, existing file preservation, and unwritable-path fallback passed.");
-    std::puts("Shipping Paid Vehicles DLL passed standalone hooks, shop-disabled save hooks, HUD fallback, and API export.");
+    std::puts("Shipping Paid Vehicles DLL passed Save Manager hook isolation, shop-disabled startup, HUD fallback, and API export.");
 }

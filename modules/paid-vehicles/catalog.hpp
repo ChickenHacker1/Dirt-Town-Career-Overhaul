@@ -10,6 +10,11 @@
 #include <string_view>
 #include <vector>
 
+// Shared starting prices for stock and format 2 equipment.
+inline constexpr int tipping_trailer_price = 15000;
+inline constexpr int wheeled_crusher_price = 95000;
+inline constexpr int rock_claw_price = 28000;
+
 struct Quote {
     std::string mod, item, name, basis, category;
     int price;

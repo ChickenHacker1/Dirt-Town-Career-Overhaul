@@ -25,9 +25,6 @@ using native_build::editor_mode_offset;
 using native_build::read_only_world_offset;
 using native_machines::models;
 using native_machines::roster;
-using native_machines::excavator_payload_offset;
-using native_machines::excavator_prologue;
-using native_machines::excavator_rva;
 using native_machines::hitch_holder_virtual_offset;
 namespace gui = framework::gui;
 
@@ -39,33 +36,37 @@ constexpr char spawner_caption[] = "Paid Vehicles: Debug despawn all equipment";
 constexpr char review_host[] = "##paid_vehicle_cleanup_host";
 constexpr char review_popup[] = "##paid_vehicle_cleanup";
 constexpr std::string_view station_model = "forward_station";
-constexpr uintptr_t tow_parent_offset = 0xFE8;
-constexpr uintptr_t work_attachment_virtual_offset = 0x2D8;
-constexpr uintptr_t hitch_eye_virtual_offset = 0x2E0;
-constexpr uintptr_t carried_vehicle_virtual_offset = 0x2E8;
-constexpr uintptr_t hitchable_machines_offset = 0x11648;
-constexpr uintptr_t hitchable_machines_end_offset = 0x11650;
+constexpr uintptr_t tow_parent_offset = 0x1050;
+constexpr uintptr_t work_attachment_virtual_offset = 0x2F8;
+constexpr uintptr_t hitch_eye_virtual_offset = 0x300;
+constexpr uintptr_t carried_vehicle_virtual_offset = 0x308;
+constexpr uintptr_t hitchable_machines_offset = 0x11BE8;
+constexpr uintptr_t hitchable_machines_count_offset = 0x11BF0;
 
-constexpr uint32_t roster_tick_rva = 0xCEC800;
-constexpr uint32_t walking_rva = 0xCB9FE0;
-constexpr uint32_t player_actor_rva = 0xCB9DC0;
+constexpr uint32_t roster_tick_rva = 0xD5E710;
+constexpr uint32_t walking_rva = 0xD14640;
+constexpr uint32_t player_actor_rva = 0xD14420;
 using native_machines::placed_model_rva;
 using native_machines::placed_model_prologue;
-constexpr uint32_t removal_head_rva = 0xCE98F0;
-constexpr uint32_t removal_refusal_rva = 0x1050260;
-constexpr uint32_t removal_group_rva = 0x1050060;
-constexpr uint32_t occupied_rva = 0x1046960;
-constexpr uint32_t detach_from_tug_rva = 0x1046BC0;
-constexpr uint32_t carrier_rva = 0xCB9DB0;
-constexpr uint32_t pin_hitch_rva = 0xCB96D0;
+constexpr uint32_t removal_head_rva = 0xD49630;
+constexpr uint32_t removal_refusal_rva = 0x109CD70;
+constexpr uint32_t simulator_check_rva = 0x109CD9E;
+constexpr uint32_t simulator_refusal_rva = 0x1E3B142;
+constexpr uintptr_t simulators_offset = 0x15C18;
+constexpr uintptr_t simulator_count_offset = 0x15C20;
+constexpr uint32_t removal_group_rva = 0x109CB60;
+constexpr uint32_t occupied_rva = 0x109C1E0;
+constexpr uint32_t detach_from_tug_rva = 0x109C820;
+constexpr uint32_t carrier_rva = 0xD13FF0;
+constexpr uint32_t pin_hitch_rva = 0xD11D60;
 using native_machines::remove_vehicle_rva;
 using native_machines::remove_vehicle_prologue;
-constexpr uint32_t release_vector_rva = 0x1C0E7A0;
+constexpr uint32_t release_vector_rva = 0x1CFA990;
 
-struct NativeIndices { uintptr_t first = 0, end = 0, capacity = 0; };
+struct NativeIndices { uintptr_t first = 0, count = 0, capacity = 0; };
 struct TowReference { uintptr_t target; bool uses_hitch_interface; };
 using LookupMachine = uintptr_t (*)(uintptr_t, uintptr_t);
-LookupMachine excavator, carrier, pin_hitch;
+LookupMachine carrier, pin_hitch;
 
 struct Engine {
     bool (*walking)(uintptr_t);
@@ -82,6 +83,7 @@ struct Engine {
     void (*detach_from_tug)(uintptr_t, uintptr_t);
     bool (*remove)(uintptr_t, uint32_t);
     void (*release)(uintptr_t, size_t);
+    const char* simulator_refusal;
 };
 Engine engine{};
 const MLApi* loader;
@@ -95,8 +97,8 @@ uintptr_t native_tow_parent(uintptr_t machine) {
 }
 
 TowReference native_tow_reference(uintptr_t site, uintptr_t machine) {
-    if (const auto body = excavator(site, machine))
-        return {*reinterpret_cast<const uintptr_t*>(body + excavator_payload_offset), false};
+    if (const auto body = native_machines::excavator_coupler(machine))
+        return {*reinterpret_cast<const uintptr_t*>(body), false};
     // This is the native tow query's hitch lookup. Keep the endpoint as an opaque
     // reference until it can be matched to a machine in a live game registry.
     using Holder = const uintptr_t* (*)(uintptr_t);
@@ -117,7 +119,7 @@ bool native_matches_hitch_endpoint(uintptr_t machine, uintptr_t target) {
 }
 
 bool native_registered_tug(uintptr_t site, uintptr_t machine) {
-    return excavator(site, machine) || carrier(site, machine) || pin_hitch(site, machine);
+    return native_machines::excavator_coupler(machine) || carrier(site, machine) || pin_hitch(site, machine);
 }
 
 struct PlacedMachine {
@@ -156,7 +158,8 @@ uint64_t active_session(uintptr_t site) {
 
 const char* busy_reason(uintptr_t site) {
     if (!engine.walking(site)) return "Step out of the vehicle before despawning placed equipment.";
-    if (native_machines::station_dispatch_active(site))
+    // A sale waits for its exact slot to disappear before paying the seller.
+    if (vehicle_sale_pending(site) || native_machines::station_dispatch_active(site))
         return "Wait for the Forward Station operation to finish before despawning equipment.";
     return nullptr;
 }
@@ -169,7 +172,7 @@ std::string_view placed_model(uintptr_t site, size_t slot, uintptr_t metadata) {
 }
 
 bool eligible(uintptr_t site, const PlacedMachine& machine) {
-    if (engine.player_actor(site, machine.machine)) return false;
+    if (native_machines::loadout_machine(site, machine.slot) || engine.player_actor(site, machine.machine)) return false;
     const auto id = placed_model(site, machine.slot, machine.metadata);
     return !id.empty() && id != station_model &&
         native_machines::model_id(machine.metadata, framework::station_item_id_limit) != station_model;
@@ -178,7 +181,7 @@ bool eligible(uintptr_t site, const PlacedMachine& machine) {
 std::vector<PlacedMachine> snapshot(uintptr_t site) {
     const auto world = roster(site);
     const auto model_slots = models(site);
-    const auto hitchable = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_end_offset);
+    const auto hitchable = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_count_offset);
     if (!world.valid() || !model_slots.valid() || !hitchable.valid() ||
         world.size() > (std::numeric_limits<int32_t>::max)())
         throw std::runtime_error("Invalid native equipment roster");
@@ -227,7 +230,7 @@ const char* detach_tows(const Plan& plan, const std::set<size_t>& members,
                         std::set<uintptr_t>& failed_links, bool& detached) {
     const auto site = plan.site;
     const auto placed = roster(site);
-    const auto hitchable = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_end_offset);
+    const auto hitchable = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_count_offset);
     if (!placed.valid() || !hitchable.valid()) return "could not read the live tow registries";
 
     std::set<uintptr_t> receivers;
@@ -301,20 +304,21 @@ const char* detach_tows(const Plan& plan, const std::set<size_t>& members,
     return nullptr;
 }
 
+struct Group {
+    NativeIndices indices;
+    ~Group() { if (indices.first) engine.release(indices.first, indices.capacity * sizeof(size_t)); }
+};
+
 const char* read_removal_group(const Plan& plan, const PlacedMachine& machine, std::set<size_t>& members) {
     if (!approved_machine(plan, machine.slot)) return "the machine is no longer eligible";
     if (!engine.can_remove_head(plan.site, machine.slot)) return "the game does not remove this machine on its own";
 
-    struct Group {
-        NativeIndices indices;
-        ~Group() { if (indices.first) engine.release(indices.first, indices.capacity - indices.first); }
-    } group;
+    Group group;
     engine.group(&group.indices, plan.site, machine.slot);
     const auto& indices = group.indices;
-    if (!indices.first || indices.end <= indices.first || indices.capacity < indices.end ||
-        (indices.end - indices.first) % sizeof(size_t)) return "could not verify the native removal group";
+    if (!indices.first || !indices.count || indices.count > indices.capacity || indices.count > plan.machines.size()) return "could not verify the native removal group";
     const auto* first = reinterpret_cast<const size_t*>(indices.first);
-    const auto* end = reinterpret_cast<const size_t*>(indices.end);
+    const auto* end = first + indices.count;
     if (*first != machine.slot) return "unexpected native removal group";
     for (auto index = first; index != end; ++index) {
         if (!members.insert(*index).second) return "duplicate member in the native removal group";
@@ -324,7 +328,41 @@ const char* read_removal_group(const Plan& plan, const PlacedMachine& machine, s
     return nullptr;
 }
 
-const char* prepare_removal(const Plan& plan, const PlacedMachine& machine, std::set<uintptr_t>& failed_links) {
+// On 27535554 the host's refusal query returns early for a remote simulator,
+// even after the driver exits. Check the remaining hitch conditions ourselves
+// without changing the simulator, the station owner or any player's inventory.
+bool parked_client_group(const Plan& plan, const PlacedMachine& head, const std::set<size_t>& members) {
+    const auto site = plan.site;
+    if (!native_build::online(site) || native_build::guest(site)) return false;
+    const auto* simulators = *reinterpret_cast<const int32_t* const*>(site + simulators_offset);
+    const auto count = *reinterpret_cast<const size_t*>(site + simulator_count_offset);
+    if (!simulators || head.slot >= count || simulators[head.slot] < 0 ||
+        static_cast<uint32_t>(simulators[head.slot]) == native_machines::local_player(site)) return false;
+
+    // A fitted group member must still be attached to this head. The head
+    // cannot itself be carried, and no receiver outside the group may remain.
+    const auto receivers = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_count_offset);
+    if (!receivers.valid()) return false;
+    const auto placed = roster(site);
+    std::set<uintptr_t> fitted;
+    for (const auto slot : members) {
+        if (!approved_machine(plan, slot) || engine.occupied(site, slot)) return false;
+        if (slot != head.slot) fitted.insert(placed.at(slot));
+    }
+    for (size_t i = 0; i < receivers.size(); ++i) {
+        const auto tail = receivers.at(i);
+        if (!tail) continue;
+        const auto parent = engine.tow_parent(tail);
+        if (tail == head.machine && parent) return false;
+        if (parent == head.machine && !fitted.erase(tail)) return false;
+    }
+    return fitted.empty();
+}
+
+enum class RemovalPurpose { debug_cleanup, stale_link };
+
+const char* prepare_removal(const Plan& plan, const PlacedMachine& machine, std::set<uintptr_t>& failed_links,
+                            RemovalPurpose purpose) {
     std::set<size_t> members;
     if (const char* reason = read_removal_group(plan, machine, members)) return reason;
     const auto placed = roster(plan.site);
@@ -338,7 +376,10 @@ const char* prepare_removal(const Plan& plan, const PlacedMachine& machine, std:
         if (const char* reason = read_removal_group(plan, machine, updated)) return reason;
         if (updated != members) return "the native removal group changed after unlinking";
     }
-    return engine.refusal(plan.site, machine.slot);
+    const auto reason = engine.refusal(plan.site, machine.slot);
+    if (reason && purpose == RemovalPurpose::debug_cleanup && reason == engine.simulator_refusal &&
+        parked_client_group(plan, machine, members)) return nullptr;
+    return reason;
 }
 
 const char* invalid_plan(const Plan& plan, uintptr_t site) {
@@ -371,7 +412,7 @@ void execute(Plan plan, uintptr_t site) {
                 break;
             }
             try {
-                const char* reason = prepare_removal(plan, machine, failed_links);
+                const char* reason = prepare_removal(plan, machine, failed_links, RemovalPurpose::debug_cleanup);
                 if (!reason) {
                     ++attempted;
                     attempted_slots.insert(machine.slot);
@@ -409,8 +450,8 @@ void execute(Plan plan, uintptr_t site) {
     framework::log(LogLevel::info, "debug cleanup", "%s Native removal called %zu time(s).", result, attempted);
 }
 
-void after_roster_tick(uintptr_t site, bool log_refusals) {
-    reinterpret_cast<void (*)(uintptr_t, bool)>(original_tick)(site, log_refusals);
+void after_roster_tick(uintptr_t site) {
+    reinterpret_cast<void (*)(uintptr_t)>(original_tick)(site);
     if (installed) track_linked_vehicles(site);
     if (!installed || !queued) return;
     auto confirmed = std::exchange(queued, std::nullopt);
@@ -447,16 +488,17 @@ void begin_review(uintptr_t site) {
 bool install(const MLApi& api) {
     if (!native_build::supported(api)) return false;
 
-    constexpr uint8_t roster_tick_prologue[]{0x41,0x56,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x70};
-    constexpr uint8_t walking_prologue[]{0x48,0x83,0xec,0x38,0x49,0x89,0xca,0x83,0xb9,0xf0,0x54,0x01,0x00,0x02};
-    constexpr uint8_t player_actor_prologue[]{0x4c,0x8b,0x89,0xf0,0x1f,0x01,0x00,0x49,0x8b,0x41,0x10,0x4d,0x8b,0x41,0x30};
-    constexpr uint8_t removal_head_prologue[]{0x56,0x53,0x48,0x83,0xec,0x28,0x48,0x89,0xcb,0x48,0x89,0xd6};
-    constexpr uint8_t removal_refusal_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x78};
-    constexpr uint8_t removal_group_prologue[]{0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0xce};
-    constexpr uint8_t occupied_prologue[]{0x48,0x8b,0x81,0xb8,0x55,0x01,0x00,0x44,0x8b,0x91,0xb4,0x55,0x01,0x00};
-    constexpr uint8_t detach_from_tug_prologue[]{0x57,0x56,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0x9a,0xe8,0x0f,0x00,0x00};
-    constexpr uint8_t carrier_prologue[]{0x48,0x8b,0x89,0x18,0x18,0x01,0x00,0xe9,0xf4,0x8e,0xfe,0xff};
-    constexpr uint8_t pin_hitch_prologue[]{0x56,0x53,0x48,0x83,0xec,0x28,0x48,0x89,0xce,0x48,0x8b,0x89,0x38,0x16,0x01,0x00};
+    constexpr uint8_t roster_tick_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57};
+    constexpr uint8_t walking_prologue[]{0x48,0x83,0xec,0x38,0x49,0x89,0xca,0x83,0xb9,0x60,0x5b,0x01,0x00,0x02};
+    constexpr uint8_t player_actor_prologue[]{0x4c,0x8b,0x89,0xb0,0x25,0x01,0x00,0x49,0x8b,0x41,0x10,0x4d,0x8b,0x41,0x30};
+    constexpr uint8_t removal_head_prologue[]{0x41,0x56,0x57,0x56,0x53,0x48,0x83,0xec,0x28,0x48,0x89,0xcb};
+    constexpr uint8_t removal_refusal_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x68};
+    constexpr uint8_t simulator_check_prologue[]{0x48,0x8b,0x83,0x18,0x5c,0x01,0x00,0x39,0x14,0xb0,0x74,0x66,0x48,0x8d,0x05,0x91,0xe3,0xd9,0x00};
+    constexpr uint8_t removal_group_prologue[]{0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x38,0xc5,0xf9,0xef,0xc0,0x48,0xc7,0x01,0x00,0x00,0x00,0x00};
+    constexpr uint8_t occupied_prologue[]{0x48,0x8b,0x81,0x18,0x5c,0x01,0x00,0x44,0x8b,0x91,0x14,0x5c,0x01,0x00};
+    constexpr uint8_t detach_from_tug_prologue[]{0x57,0x56,0x53,0x48,0x83,0xec,0x30,0x48,0x8b,0x9a,0x50,0x10,0x00,0x00};
+    constexpr uint8_t carrier_prologue[]{0x57,0x56,0x53,0x48,0x8b,0x81,0xb8,0x1d,0x01,0x00,0x4c,0x8b,0x48,0x08};
+    constexpr uint8_t pin_hitch_prologue[]{0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x38,0xc5,0xf8,0x11,0x74,0x24,0x20,0xc5,0xd1,0xef,0xed};
     constexpr uint8_t release_vector_prologue[]{0xe9,0xdb,0xff,0xff,0xff};
     const auto matches = [&](uint32_t rva, const auto& bytes) {
         return std::memcmp(api.game + rva, bytes, sizeof bytes) == 0;
@@ -466,11 +508,10 @@ bool install(const MLApi& api) {
         !matches(removal_head_rva, removal_head_prologue) ||
         !matches(removal_refusal_rva, removal_refusal_prologue) || !matches(removal_group_rva, removal_group_prologue) ||
         !matches(occupied_rva, occupied_prologue) || !matches(detach_from_tug_rva, detach_from_tug_prologue) ||
-        !matches(excavator_rva, excavator_prologue) || !matches(carrier_rva, carrier_prologue) ||
+        !matches(carrier_rva, carrier_prologue) ||
         !matches(pin_hitch_rva, pin_hitch_prologue) || !matches(remove_vehicle_rva, remove_vehicle_prologue) ||
         !matches(release_vector_rva, release_vector_prologue)) return false;
 
-    excavator = reinterpret_cast<LookupMachine>(api.game + excavator_rva);
     carrier = reinterpret_cast<LookupMachine>(api.game + carrier_rva);
     pin_hitch = reinterpret_cast<LookupMachine>(api.game + pin_hitch_rva);
     engine = {
@@ -485,9 +526,13 @@ bool install(const MLApi& api) {
         reinterpret_cast<decltype(engine.detach_from_tug)>(api.game + detach_from_tug_rva),
         reinterpret_cast<decltype(engine.remove)>(api.game + remove_vehicle_rva),
         reinterpret_cast<decltype(engine.release)>(api.game + release_vector_rva),
+        matches(simulator_check_rva, simulator_check_prologue)
+            ? reinterpret_cast<const char*>(api.game + simulator_refusal_rva) : nullptr,
     };
+    if (!engine.simulator_refusal)
+        framework::log(LogLevel::warning, "debug cleanup", "Client simulator check changed. Keeping native refusals.");
     loader = &api;
-    installed = api.HookCall(mod_id, 0x1160206, roster_tick_rva, reinterpret_cast<void*>(&after_roster_tick), &original_tick);
+    installed = api.HookCall(mod_id, 0x11B3F68, roster_tick_rva, reinterpret_cast<void*>(&after_roster_tick), &original_tick);
     return installed;
 }
 void close_review() {
@@ -516,9 +561,10 @@ void draw_confirmation(uintptr_t site, const MLImGui& captured) {
         return;
     }
     const auto count = review->machines.size();
-    ImGui::TextWrapped("Despawn %zu placed item%s, including owned vehicles, trailers, and attachments?",
-                       count, count == 1 ? "" : "s");
-    ImGui::TextWrapped("The Forward Station stays on the map. The game may keep equipment it cannot safely remove.");
+    ImGui::TextWrapped("Despawn %zu placed item%s, including %s vehicles, trailers, and attachments?",
+                       count, count == 1 ? "" : "s", native_build::online(site) ? "all players'" : "owned");
+    ImGui::TextWrapped("The Forward Station, ore trucks, their tippers and the load-out Track Feeder stay on site. "
+                       "Dirt Town may keep equipment it cannot safely remove.");
     const bool cancel = gui::paper_button("Cancel");
     ImGui::SameLine();
     const bool confirm = gui::paper_button("Despawn equipment", {}, gui::PaperAction::primary);
@@ -642,8 +688,68 @@ bool remove_stale_linked_vehicle(uintptr_t site, uint32_t slot) {
     if (!machine.machine || !machine.metadata) return false;
     const Plan plan{site, 0, {machine}};
     std::set<uintptr_t> failed_links;
-    if (prepare_removal(plan, machine, failed_links)) return false;
+    if (prepare_removal(plan, machine, failed_links, RemovalPurpose::stale_link)) return false;
     return engine.remove(site, slot) && !same_machine(site, machine);
+}
+
+ToolRemoval tool_removal(uintptr_t site, uint32_t tool, uint32_t vehicle) {
+    using namespace cleanup;
+    const auto live = roster(site);
+    const auto machine = live.at(tool);
+    if (!installed || !machine || tool == vehicle || engine.player_actor(site, machine) ||
+        engine.occupied(site, tool)) return ToolRemoval::blocked;
+
+    if (vehicle != UINT32_MAX) {
+        if (!live.at(vehicle)) return ToolRemoval::blocked;
+        Group group;
+        engine.group(&group.indices, site, vehicle);
+        const auto& rows = group.indices;
+        if (!rows.first || !rows.count || rows.count > rows.capacity || rows.count > live.size())
+            return ToolRemoval::blocked;
+        const auto* first = reinterpret_cast<const size_t*>(rows.first);
+        if (*first != vehicle) return ToolRemoval::blocked;
+        if (std::find(first + 1, first + rows.count, tool) != first + rows.count)
+            return ToolRemoval::with_vehicle;
+    }
+
+    // A tool sale may never remove its host, a trailer or a neighbouring vehicle.
+    Group group;
+    engine.group(&group.indices, site, tool);
+    const auto& rows = group.indices;
+    if (!rows.first || rows.count != 1 || !rows.capacity ||
+        *reinterpret_cast<const size_t*>(rows.first) != tool) return ToolRemoval::blocked;
+    const auto receivers = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_count_offset);
+    if (!receivers.valid()) return ToolRemoval::blocked;
+    for (size_t i = 0; i < receivers.size(); ++i) {
+        if (receivers.at(i) != machine) continue;
+        const auto parent = engine.tow_parent(machine);
+        if (!parent) break;
+        for (size_t j = 0; j < live.size(); ++j) {
+            if (live.at(j) != parent) continue;
+            if ((vehicle != UINT32_MAX && vehicle != j) || engine.occupied(site, j)) return ToolRemoval::blocked;
+            return ToolRemoval::separate;
+        }
+        return ToolRemoval::blocked;
+    }
+    return engine.can_remove_head(site, tool) && !engine.refusal(site, tool)
+        ? ToolRemoval::separate : ToolRemoval::blocked;
+}
+
+bool remove_sale_tool(uintptr_t site, uint32_t tool) {
+    using namespace cleanup;
+    if (tool_removal(site, tool, UINT32_MAX) != ToolRemoval::separate) return false;
+    const auto machine = roster(site).at(tool);
+    const auto receivers = native_machines::read_slots(site, hitchable_machines_offset, hitchable_machines_count_offset);
+    for (size_t i = 0; i < receivers.size(); ++i) {
+        if (receivers.at(i) != machine) continue;
+        if (const auto parent = engine.tow_parent(machine)) {
+            engine.detach_from_tug(site, machine);
+            if (engine.tow_parent(machine) || references_tail(engine.tow_reference(site, parent), machine)) return false;
+        }
+        break;
+    }
+    return tool_removal(site, tool, UINT32_MAX) == ToolRemoval::separate &&
+           engine.remove(site, tool) && !roster(site).at(tool);
 }
 
 void track_vehicle_cleanup_frame(const MLApi& api, uintptr_t site) {

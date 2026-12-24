@@ -148,9 +148,18 @@ extern "C" __declspec(dllexport) const DTNewSaveRuntime* DTGetNewSaveRuntime(uin
 }
 
 int main(int argc, char** argv) {
+    static const auto pricing_root = std::filesystem::absolute("build/new-save-mods-" + std::to_string(GetCurrentProcessId()));
+    const auto pack = pricing_root / "preview";
+    if (!std::filesystem::create_directory(pricing_root) || !std::filesystem::create_directory(pack)) return 1;
+    std::ofstream(pack / "mod.toml") << "format = 2\nid = 'preview'\n"
+        "[[item]]\nid = 'example_workshop_machine'\nfile = 'plant.toml'\n"
+        "[[item]]\nid = 'example_workshop_attachment'\nfile = 'tool.toml'\n"
+        "# paid-vehicles: example_workshop_attachment = 6123\n";
+    std::ofstream(pack / "plant.toml") << "[tow_eye]\n[[jaw]]\n";
+    std::ofstream(pack / "tool.toml") << "[s_pins]\n[bucket]\n";
     read_preview_pricing = +[](const std::filesystem::path&) {
         ++pricing_loads;
-        return EditorPricing{EquipmentPricing({}, "package/paid_vehicles/prices.toml", {}), {}};
+        return EditorPricing{EquipmentPricing({pricing_root}, "package/paid_vehicles/prices.toml", {}), {}};
     };
     read_station_catalog = +[](StationCatalog* catalog) -> void* {
         *catalog = {rows, std::size(rows)};
@@ -166,13 +175,16 @@ int main(int argc, char** argv) {
     assert(main_multiplier == "1" && draft->selection->tuning.values[scale] == 0.5);
     assert(prices.size() == 10 && prices.at("Crawler dozer") == "$50,000");
     assert(prices.at("Bucket") == "$1,500" && prices.at("Trailer") == "$9,000");
-    assert(prices.at("Workshop machine") == "$7,500");
+    assert(prices.at("Workshop machine") == "$47,500");
+    assert(prices.at("Workshop tool") == "$6,123");
 
     prices.clear();
     edit_multiplier = "0";
     assert(draw_vehicles(draft.get(), &widgets));
     assert(main_multiplier == "0.5" && draft->selection->tuning.values[scale] == 0);
     assert(prices.at("Crawler dozer") == "$0" && prices.at("Trailer") == "$9,000");
+    assert(prices.at("Workshop machine") == "$0" && prices.at("Workshop tool") == "$6,123");
+    std::filesystem::remove_all(pricing_root);
 
     prices.clear();
     edit_multiplier = "";

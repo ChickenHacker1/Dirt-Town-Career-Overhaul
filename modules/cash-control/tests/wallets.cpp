@@ -7,6 +7,22 @@
 #include "../../../shared-gui/new_save.hpp"
 #include "../mod.cpp"
 #include "../new_save.cpp"
+#include "../../save-manager/manager.hpp"
+
+static bool linked_installed;
+static LSContext linked_context{};
+static bool joining_group;
+
+extern "C" __declspec(dllexport) const LSApi* LSGetApi(uint32_t version) {
+    static const LSApi fixture{
+        LS_API_VERSION, sizeof(LSApi),
+        +[](LSContext* out) -> int32_t { *out = linked_context; return LS_OK; },
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        +[](const wchar_t*, LSEntry* out) -> int32_t { *out = {}; return LS_NOT_FOUND; },
+        +[]() -> int32_t { return joining_group; }
+    };
+    return linked_installed && version == LS_API_VERSION ? &fixture : nullptr;
+}
 
 extern "C" __declspec(dllexport) const DTNewSaveRuntime* DTGetNewSaveRuntime(uint32_t version) {
     namespace panel = framework::gui::new_save;
@@ -16,11 +32,8 @@ extern "C" __declspec(dllexport) const DTNewSaveRuntime* DTGetNewSaveRuntime(uin
 namespace {
 constexpr std::string_view stock = "start = 1\ncredits = 4500.25\nclasses = ['native', 'paid_vehicles:group1:x:dozer:1']\n";
 fs::path player;
-std::string player_utf8, staged;
+std::string staged;
 bool reject_write;
-std::optional<std::string> terrain_record;
-std::string collected_record;
-
 void write_text(const fs::path& file, std::string_view data) {
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     stream << data;
@@ -32,12 +45,6 @@ std::string read_text(const fs::path& file) {
     std::ifstream stream(file, std::ios::binary);
     assert(stream);
     return {std::istreambuf_iterator<char>(stream), {}};
-}
-
-const NativeString* test_directory() {
-    static NativeString path;
-    path = {player_utf8.c_str(), player_utf8.size(), {}};
-    return &path;
 }
 
 size_t test_bytes(const void* data, size_t element, size_t count, void*) {
@@ -59,11 +66,17 @@ struct TestSite {
     std::string filename;
     uintptr_t site() { return reinterpret_cast<uintptr_t>(memory.data()); }
     double& cash() { return *reinterpret_cast<double*>(site() + money_offset); }
-    void open(const fs::path& map) {
+    void open(const fs::path& map, std::string run={}) {
         filename = map.u8string();
         *reinterpret_cast<NativeString*>(site() + pricing_site::filename_offset) = {filename.c_str(), filename.size(), {}};
-        load_site(site(), 0, 0, 0);
-        cash() = load_credits();
+        sm::close();
+        const auto root = player.parent_path();
+        sm::start(root);
+        sm::active_site = site();
+        const auto role = !native_build::online(site()) ? SM_SOLO : native_build::guest(site()) ? SM_GUEST : SM_HOST;
+        sm::resolve(role,run,run,run);
+        cash() = 4500.25;
+        assert(sm::wallet->open(&sm::ctx,root.c_str(),&cash()) == SM_OK);
     }
 };
 
@@ -76,7 +89,7 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
     static_assert(sizeof(RegisterRow) == 0x28);
     const auto first = workshop.native(), second = ordinary_map.native();
     const std::array<RegisterRow, 2> rows{{{first.c_str(), first.size(), {}, 0}, {second.c_str(), second.size(), {}, 0}}};
-    const std::array<const RegisterRow*, 2> paths{rows.data(), rows.data() + rows.size()};
+    const std::array<uintptr_t, 2> paths{reinterpret_cast<uintptr_t>(rows.data()), rows.size()};
 
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
@@ -100,19 +113,33 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
         out->row = input->row;
         return out;
     });
+    setup::original_resolve[1] = setup::original_resolve[0];
+    static bool second_resolver = false;
+    static std::array<uint8_t, 0x2CD> warning_board{};
+    static bool warning = false;
+    setup::original_save_warning = reinterpret_cast<void*>(+[](const char*, void*, void*, setup::NativeChoices*, void*) {
+        return setup::draft ? 0 : 1; // Start Fresh was selected on the warning.
+    });
     setup::original_menu = reinterpret_cast<void*>(+[](Command* out, uintptr_t, uintptr_t, uintptr_t, uintptr_t a,
                                                          uintptr_t b, uintptr_t) {
+        if (warning) {
+            if (setup::draw_save_warning("", nullptr, nullptr, nullptr, nullptr) == 1)
+                out->action = warning_board[0x2CC] ? 3 : 1;
+            return out;
+        }
         Command input{};
         input.action = static_cast<unsigned>(a);
         input.row = b;
         input.text = input.storage;
-        return setup::resolve_action<0>(out, 0, &input);
+        return second_resolver ? setup::resolve_action<1>(out, 0, &input) :
+                                 setup::resolve_action<0>(out, 0, &input);
     });
     const auto draw = [&](unsigned action = 0, size_t row = 0, std::string* rendered = nullptr) {
         ImGui::NewFrame();
         if (rendered) ImGui::LogToBuffer();
         Command out{};
-        assert(setup::draw_menu(&out, 0, reinterpret_cast<uintptr_t>(&paths), 0, action, row, 0) == &out);
+        assert(setup::draw_menu(&out, 0, reinterpret_cast<uintptr_t>(&paths),
+                                reinterpret_cast<uintptr_t>(warning_board.data()), action, row, 0) == &out);
         if (rendered) {
             *rendered = ImGui::GetCurrentContext()->LogBuffer.c_str();
             ImGui::LogFinish();
@@ -142,8 +169,27 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
         throw std::runtime_error("Missing Cash Control section");
     };
 
+    assert(draw(2) == 2 && !setup::draft && !setup::approved); // Host an existing save.
     assert(draw(4) == 4 && !setup::draft);
     std::string rendered;
+    warning = true;
+    for (const uint8_t hosted : {0, 1}) {
+        warning_board[0x2CC] = hosted;
+        assert(draw() == 0 && setup::draft);
+        const unsigned fresh = hosted ? 3 : 1;
+        assert(setup::draft->action == fresh && click_start() == fresh && setup::approved);
+    }
+    warning = false;
+    assert(draw(3, 1) == 0 && setup::draft && !cash_settings().isolated);
+    draw(0, 0, &rendered);
+    assert(rendered.find("Host New Save") != rendered.npos);
+    assert(click_start() == 3 && !setup::draft && setup::approved && setup::approved->row == 1);
+    assert(draw(2, 1) == 2 && !setup::approved && !setup::draft); // Hosting canceled before launch.
+    assert(draw(3) == 0 && setup::draft && cash_settings().isolated);
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    assert(draw() == 0 && !setup::approved && !setup::draft);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    draw();
     assert(draw(1, 1, &rendered) == 0 && setup::draft && !cash_settings().isolated);
     draw(0, 1, &rendered);
     assert(rendered.find("New Save Settings") != rendered.npos && rendered.find("Starting Cash") != rendered.npos);
@@ -219,6 +265,7 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
     draw(0, 0, &rendered);
     assert(rendered.find("Cash Control") != rendered.npos && rendered.find("Another Mod") != rendered.npos);
     assert(rendered.find("Other mod setting") != rendered.npos && rendered.find("Starting Cash") != rendered.npos);
+    assert(rendered.find("Use the linked run's cash account") == rendered.npos);
     assert(rendered.find("Advanced configuration") == rendered.npos);
     const float original_delta = io.DeltaTime;
     io.DeltaTime = .1f;
@@ -258,40 +305,8 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
     other_settings.value = 0;
     assert(click_start() == 0 && setup::draft && !setup::approved);
     other_settings.value = 1;
-    const auto first_id = cash_settings().wallet_id;
     assert(click_start() == 1 && !setup::draft && setup::approved);
-    ImGui::DestroyContext();
-
-    save_records_ready = true;
-    original_apply = reinterpret_cast<void*>(+[](uintptr_t, uintptr_t state, uintptr_t, float, uintptr_t) {
-        const auto& range = *reinterpret_cast<const NativeRange*>(state + loaded_strings_offset);
-        assert(range.end - range.first == sizeof(NativeString));
-        const auto& row = *reinterpret_cast<const NativeString*>(range.first);
-        assert(std::string_view(row.data, row.size) == "other_mod:1:record");
-    });
-    original_site = reinterpret_cast<void*>(+[](uintptr_t site, uintptr_t, uintptr_t, uintptr_t) {
-        if (!terrain_record) return;
-        const std::array<NativeString, 2> rows{{{"other_mod:1:record", 18, {}},
-                                               {terrain_record->data(), terrain_record->size(), {}}}};
-        alignas(NativeRange) std::array<uint8_t, loaded_strings_offset + sizeof(NativeRange)> state{};
-        auto& range = *reinterpret_cast<NativeRange*>(state.data() + loaded_strings_offset);
-        const auto first = reinterpret_cast<uintptr_t>(rows.data());
-        range = {first, first + sizeof rows, first + sizeof rows};
-        apply_save(site, reinterpret_cast<uintptr_t>(state.data()), 0, 0.f, 0);
-        assert(range.first == first && range.end == first + sizeof rows);
-    });
-    const auto collect = +[](uintptr_t, uintptr_t, uintptr_t) { return true; };
-    original_collect[0] = original_collect[1] = reinterpret_cast<void*>(collect);
-    append_string = +[](NativeRange*, const NativeString* row) { collected_record.assign(row->data, row->size); };
     TestSite world;
-    const auto save = [&](std::string_view payload) { return save_profile(&destination, payload.data(), payload.size()); };
-    const auto collect_terrain = [&] {
-        collected_record.clear();
-        assert(collect_save<0>(world.site(), 0, 0) && !collected_record.empty());
-        const std::string immediate = std::exchange(collected_record, {});
-        assert(collect_save<1>(world.site(), 0, 0) && collected_record == immediate);
-        return immediate;
-    };
     static std::function<void()> load_world;
     setup::original_run = reinterpret_cast<void*>(+[](uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
         uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
@@ -308,55 +323,80 @@ void test_new_save(const fs::path& workshop, const fs::path& ordinary_map, const
         const auto* extra = static_cast<OtherSettings*>(panel::launch_settings(other.module_id));
         assert(extra && extra->value == 1);
         world.open(workshop);
-        assert(session->save_cash && session->save_cash->wallet_id == first_id && !cash_control::take_new_save_cash());
+        assert(account.scope == SM_PLAYTHROUGH && !cash_control::take_new_save_cash());
     };
     launch(workshop);
     assert(released == 3 && !panel::launch_settings(other.module_id) && !setup::approved);
-    assert(world.cash() == 194.75 && !session->saved_balance);
-    const auto first_save = collect_terrain();
-    assert(save("start = 1\ncredits = 210.25\nclasses = ['native']\n"));
+    assert(world.cash() == 194.75 && account.revision == 1);
+    world.cash() = 210.25;
+    assert(flush_balance() == SM_OK && account.revision == 2);
     assert(cash_control::read_cash(native_path(&destination)).legacy == 4500.25);
-
-    // Two fresh saves on the same map have independent cash. Continue ignores later map defaults.
-    const auto prepare_cash = [&](bool isolated, const char* amount) {
-        setup::approved = setup::Draft{0, workshop.lexically_normal(), {{cash, cash->begin(workshop.c_str())}}};
-        auto& draft = *static_cast<cash_control::CashDraft*>(setup::approved->sections.front().state);
-        draft.isolated = isolated;
-        std::strcpy(draft.amount.data(), amount);
-    };
-    prepare_cash(true, "800");
-    load_world = [&] {
-        assert(!panel::launch_settings(other.module_id));
-        world.open(workshop);
-    };
-    launch(workshop);
-    assert(world.cash() == 800 && session->key != "save/" + first_id);
-    const auto second_save = collect_terrain();
-    terrain_record = first_save;
-    world.open(workshop);
-    assert(world.cash() == 210.25 && session->key == "save/" + first_id);
-    terrain_record = second_save;
-    world.open(workshop);
-    assert(world.cash() == 800 && !session->saved_balance);
-
-    prepare_cash(false, "800");
-    launch(workshop);
-    assert(world.cash() == 4500.25 && session->mode == Mode::unmanaged);
-    terrain_record = collect_terrain();
-    world.open(workshop);
-    assert(world.cash() == 4500.25 && session->mode == Mode::unmanaged);
-    terrain_record = "cash_control:1:invalid";
-    world.open(workshop);
-    assert(session->mode == Mode::failed && !collect_save<0>(world.site(), 0, 0));
-    terrain_record.reset();
-    prepare_cash(true, "999");
-    load_world = [&] { assert(!cash_control::take_new_save_cash()); };
-    launch(ordinary_map);
-    assert(!setup::approved);
+    linked_installed = joining_group = true;
+    assert(draw(1) == 0 && setup::draft);
+    draw();
+    if constexpr (framework::release_features::linked_maps) {
+        assert(cash_settings().linked_map && cash_settings().share_linked);
+        static_cast<OtherSettings*>(setup::draft->sections.back().state)->value = 1;
+        assert(click_start() == 1 && setup::approved);
+        const auto run = linked_saves::new_id();
+        load_world = [&] {
+            world.open(workshop,run);
+            assert(account.scope == SM_RUN && world.cash() == 720);
+        };
+        launch(workshop);
+        world.cash() = 37.75;
+        assert(flush_balance() == SM_OK);
+        world.open(ordinary_map,run);
+        assert(world.cash() == 37.75);
+        world.open(ordinary_map,linked_saves::new_id());
+        assert(world.cash() == 0);
+        // A legacy linked checkpoint must identify this exact run and have
+        // a real balance. It must not seed a replacement if the reference is broken.
+        const auto old_run = linked_saves::new_id();
+        const auto import_run = [&](const std::string& reference, int expected) {
+            sm::close();
+            const auto root = player.parent_path();
+            sm::start(root);
+            sm::active_site = world.site();
+            sm::live.records[{"cash_control","account"}] = {"cash_control","account",1,"cash_control:2:run:"+reference};
+            sm::resolve(SM_SOLO,old_run,old_run,old_run);
+            world.cash() = 4500.25;
+            assert(sm::wallet->open(&sm::ctx,root.c_str(),&world.cash()) == expected);
+        };
+        import_run(run,SM_CONFLICT);
+        import_run(old_run,SM_MISSING);
+        write_text(player / "cash-control-balances.toml","version = 1\n[balances]\n'run/"+old_run+"' = 87.75\n");
+        import_run(old_run,SM_OK);
+        assert(world.cash() == 87.75 && account.scope == SM_RUN);
+        world.cash() = 30;
+        assert(flush_balance() == SM_OK);
+        import_run(old_run,SM_OK);
+        assert(world.cash() == 30);
+    } else {
+        assert(!(provider.scope_mask & (1u<<SM_RUN)));
+        rendered.clear();
+        draw(0, 0, &rendered);
+        assert(!cash_settings().linked_map && !cash_settings().share_linked);
+        assert(rendered.find("linked") == rendered.npos && rendered.find("shared account") == rendered.npos);
+        assert(rendered.find("Isolate this save") != rendered.npos);
+        setup::resolve_draft(setup::Choice::cancel);
+        for (const auto prefix : {"run/", "legacy:cash_control:2:run:"}) {
+            auto id = prefix + linked_saves::new_id();
+            SMRecord record{};
+            record.version = data_version;
+            record.scope = SM_CHECKPOINT;
+            record.key = "account";
+            record.bytes = id.data();
+            record.length = id.size();
+            assert(validate_wallet(&record,nullptr) == SM_INVALID);
+        }
+    }
+    linked_installed = joining_group = false;
     load_world = {};
+    ImGui::DestroyContext();
     setup::registered.clear();
     setup::discovery_complete = false;
-    original_site = reinterpret_cast<void*>(+[](uintptr_t, uintptr_t, uintptr_t, uintptr_t) {});
+    sm::close();
 }
 
 fs::path make_map(const fs::path& sites, std::wstring_view name) {
@@ -462,9 +502,9 @@ struct GameImage {
         }
 
         // Route the native writer's fwrite through the hook in this private game image only.
-        constexpr uintptr_t call = 0x846CA5;
-        constexpr uintptr_t relay = 0x19F1B20;
-        write<uint8_t>(0x19F1B10, 0xC3); // Stub the game-loop logger.
+        constexpr uintptr_t call = 0x8AD9F5;
+        constexpr uintptr_t relay = 0x1AFF7A0;
+        write<uint8_t>(0x1AFF790, 0xC3); // Stub the game-loop logger.
         std::array<uint8_t, 12> jump{0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
         const auto target = reinterpret_cast<uintptr_t>(&write_scoped_bytes);
         std::memcpy(jump.data() + 2, &target, sizeof(target));
@@ -484,20 +524,19 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetEnvironmentVariableW(L"APPDATA", fixture.c_str()));
     player = fixture / L"Dirt Town/123/player";
     fs::create_directories(player);
-    player_utf8 = player.u8string();
     const auto file = player / L"owned.toml";
     const auto file_utf8 = file.u8string();
     const NativeString destination{file_utf8.c_str(), file_utf8.size(), {}};
     write_text(file, stock);
 
-    original_site = reinterpret_cast<void*>(+[](uintptr_t, uintptr_t, uintptr_t, uintptr_t) {});
-    original_credits = reinterpret_cast<void*>(+[] { return 4500.25; });
     original_write = reinterpret_cast<void*>(&test_write);
     original_bytes = reinterpret_cast<void*>(&test_bytes);
-    profile_directory = &test_directory;
     installed = true;
-    Session live;
-    session = &live;
+    assert(!SMGetProvider(nullptr) && !SMGetWallet(2));
+    assert(sm::register_provider(SMGetProvider(&sm::api)) == SM_OK);
+    sm::wallet = SMGetWallet(SM_API_VERSION);
+    double* inactive = nullptr;
+    assert(balance_slot(1,&inactive) == CC_CASH_UNAVAILABLE);
     TestSite game;
     const auto valley = make_map(L"Valley");
     const auto quarry = make_map(L"Quarry");
@@ -519,6 +558,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto save = [&](const char* amount) {
         const auto data = std::string("start = 1\ncredits = ") + amount +
             "\nclasses = ['native', 'paid_vehicles:group1:x:dozer:1']\n";
+        game.cash() = std::stod(amount);
         return save_profile(&destination, data.data(), data.size());
     };
     const auto* api = CCGetCashApi(CC_CASH_API_V1);
@@ -595,7 +635,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     *balance = 625.5;
     reject_write = true;
-    assert(!save("625.50") && cash_control::read_cash(file).balance("local/Valley") == 500.25);
+    assert(!save("625.50") && !cash_control::read_cash(file).balance("local/Valley") && account.persisted == 625.5);
     reject_write = false;
     assert(save("625.50"));
     assert(cash_control::read_cash(file).legacy == 4500.25);
@@ -615,18 +655,6 @@ int wmain(int argc, wchar_t** argv) {
     const auto settings = cash_control::read_map_cash(port);
     cash_control::save_map_cash(port, settings, settings, {key, 120.5, 450});
     assert(cash_control::read_group_cash(depot, key) == 450 && cash_control::read_group_cash(port, key) == 450);
-    const auto fresh = fixture / L"new-player" / L"owned.toml";
-    fs::create_directories(fresh.parent_path());
-    assert(cash_control::open_wallet(fresh, key, depot, 120.5) == 450);
-    assert(cash_control::open_wallet(fresh, key, port, 900) == 450);
-    const auto run_one_key = key + "/run/11111111111111111111111111111111";
-    const auto run_two_key = key + "/run/22222222222222222222222222222222";
-    assert(cash_control::open_wallet(fresh, run_one_key, depot, 120.5) == 450);
-    auto wallets = cash_control::read_cash(fresh);
-    std::ofstream(fresh) << cash_control::profile_payload("start = 1\ncredits = 275\n", wallets, run_one_key);
-    assert(cash_control::open_wallet(fresh, run_one_key, port, 900) == 275);
-    assert(cash_control::open_wallet(fresh, run_two_key, port, 900) == 450);
-    assert(cash_control::read_cash(fresh).balance(key) == 450);
     game.open(depot);
     assert(game.cash() == 0 && save("320"));
     game.open(port);
@@ -676,8 +704,8 @@ int wmain(int argc, wchar_t** argv) {
 
     const GameImage image(argv[1]);
     image.prepare();
-    original_write = image.base + 0x846C50;
-    original_bytes = image.base + 0x1956C50;
+    original_write = image.base + 0x8AD9A0;
+    original_bytes = image.base + 0x19CFED0;
     game.cash() = 287.25;
     assert(save("287.25"));
     game.open(depot);
@@ -686,15 +714,20 @@ int wmain(int argc, wchar_t** argv) {
     assert(game.cash() == 287.25);
     std::ifstream input(file, std::ios::binary);
     const std::string written((std::istreambuf_iterator<char>(input)), {});
+    input.close();
     const NativeString contents{written.c_str(), written.size(), {}};
     using ReadBalance = double (*)(const NativeString*);
-    assert(reinterpret_cast<ReadBalance>(image.base + 0xD6130)(&contents) == 4500.25);
+    assert(reinterpret_cast<ReadBalance>(image.base + 0xDE630)(&contents) == 4500.25);
 
-    game.memory[native_build::online_offset] = 1;
+    game.memory[native_build::online_offset] = game.memory[native_build::host_offset] = 1;
+    game.open(port);
+    assert(game.cash() == 287.25 && api->balance_slot(game.site(), &balance) == CC_CASH_ACTIVE);
+    game.memory[native_build::host_offset] = 0;
+    assert(api->balance_slot(game.site(), &balance) == CC_CASH_UNAVAILABLE && !save("20"));
     game.open(port);
     assert(game.cash() == 4500.25 && api->balance_slot(game.site(), &balance) == CC_CASH_UNMANAGED && !balance);
     original_write = reinterpret_cast<void*>(&test_write);
     original_bytes = reinterpret_cast<void*>(&test_bytes);
     test_new_save(subscribed_same_name, unconfigured, destination);
-    std::puts("New Save UI, local and Workshop defaults, per-save wallets, legacy wallets, native profile I/O, and recovery passed.");
+    std::puts("Save Manager launch UI, Workshop defaults, playthrough wallets, release settings, role changes and native profile I/O passed.");
 }

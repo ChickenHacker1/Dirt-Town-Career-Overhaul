@@ -30,7 +30,7 @@ constexpr BuiltIn stock_equipment[] = {
     {"loader_rock_bucket", "bucket", 24000},
     {"loader_planing_bucket", "bucket", 9000},
     {"breaker", "attachment", 30000},
-    {"rock_claw", "attachment", 28000},
+    {"rock_claw", "attachment", rock_claw_price},
     {"tiltrotator", "attachment", 45000},
     {"forks", "attachment", 5000},
     {"plow", "attachment", 3500},
@@ -38,9 +38,9 @@ constexpr BuiltIn stock_equipment[] = {
     {"jib", "attachment", 3500},
     {"flatrack", "attachment", 4500},
     {"tipper", "attachment", 9500},
-    {"trailer", "trailer", 15000},
+    {"trailer", "trailer", tipping_trailer_price},
     {"bale_trailer", "trailer", 12500},
-    {"wheeled_crusher", "trailer", 95000},
+    {"wheeled_crusher", "trailer", wheeled_crusher_price},
     {"screener", "trailer", 80000},
 };
 
@@ -50,7 +50,7 @@ int read_price(const Catalog& quotes, const std::string& key, int fallback) {
 }
 }  // namespace
 
-std::string format_shop_price(int value, int cents) {
+std::string format_shop_price(int64_t value, int cents) {
     auto digits = std::to_string(value);
     for (int pos = static_cast<int>(digits.size()) - 3; pos > 0; pos -= 3)
         digits.insert(pos, ",");
@@ -73,10 +73,18 @@ std::vector<EquipmentOffer> shop_offers(StationCatalog station, size_t stock_cou
     std::vector<EquipmentOffer> offers;
     if (!quotes.available || !station.rows || station.count > 4096) return offers;
 
-    std::map<std::string_view, const Quote*> by_item;
+    // The station only supplies an item ID. Keep the fields all packs agree on.
+    struct Match {
+        const Quote* first;
+        bool same_price = true;
+    };
+    std::map<std::string_view, Match> by_item;
     for (const auto& q : quotes.entries) {
-        auto [entry, inserted] = by_item.emplace(q.item, &q);
-        if (!inserted) entry->second = nullptr;
+        auto [entry, inserted] = by_item.try_emplace(q.item, Match{&q});
+        auto& match = entry->second;
+        if (inserted || !match.first) continue;
+        if (match.first->category != q.category) match.first = nullptr;
+        else if (match.first->price != q.price) match.same_price = false;
     }
 
     for (size_t i = 0; i < station.count; ++i) {
@@ -91,7 +99,7 @@ std::vector<EquipmentOffer> shop_offers(StationCatalog station, size_t stock_cou
             fallback = 5000;
         } else if (kind == EquipmentKind::trailer) {
             fallback_category = "trailer";
-            fallback = 15000;
+            fallback = tipping_trailer_price;
         }
         if (i < stock_count) {
             const auto v = std::find_if(std::begin(stock_equipment), std::end(stock_equipment), [&](const BuiltIn& entry) {
@@ -109,14 +117,16 @@ std::vector<EquipmentOffer> shop_offers(StationCatalog station, size_t stock_cou
             continue;
         }
         auto found = by_item.find(row.name);
-        const Quote* quote = found != by_item.end() ? found->second : nullptr;
-        const bool tool_quote = quote && (quote->category == "bucket" || quote->category == "attachment");
-        if (quote && (kind == EquipmentKind::trailer || tool_quote == (kind == EquipmentKind::attachment))) {
-            offers.push_back({row.name, label, quote->category, quote->price, kind});
-        } else {
-            const int baseline = read_price(quotes, fallback_category, fallback);
-            offers.push_back({row.name, label, fallback_category, automatic_price(baseline, quotes.tuning), kind});
-        }
+        const Quote* quote = found != by_item.end() ? found->second.first : nullptr;
+        // A shared item ID must not let a tool or vehicle price a trailer.
+        const auto quote_kind = !quote ? EquipmentKind::none :
+            quote->category == "trailer" ? EquipmentKind::trailer :
+            (quote->category == "bucket" || quote->category == "attachment") ? EquipmentKind::attachment :
+            EquipmentKind::vehicle;
+        const bool matched = quote && quote_kind == kind;
+        const int price = matched && found->second.same_price ? quote->price :
+            automatic_price(read_price(quotes, fallback_category, fallback), quotes.tuning);
+        offers.push_back({row.name, label, matched ? quote->category : fallback_category, price, kind});
     }
     for (auto& offer : offers) {
         if (const auto price = quotes.equipment_prices.price(offer.id)) offer.price = *price;

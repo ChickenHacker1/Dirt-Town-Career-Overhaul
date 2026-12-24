@@ -30,10 +30,10 @@ constexpr size_t scale = static_cast<size_t>(PriceControl::scale);
 
 // Use the reader called by native site loading. The loader can detour its
 // entry point for file overrides, so verify the call site instead.
-constexpr uint32_t read_site_file_rva = 0x1336D80;
-constexpr uint32_t read_site_file_call_rva = 0x928D5B;
-constexpr uint32_t release_site_file_rva = 0x1BC7B70;
-constexpr uint8_t read_site_file_call[]{0xE8, 0x20, 0xE0, 0xA0, 0x00, 0x84, 0xC0, 0x0F, 0x85};
+constexpr uint32_t read_site_file_rva = 0x13B2D70;
+constexpr uint32_t read_site_file_call_rva = 0x98C992;
+constexpr uint32_t release_site_file_rva = 0x1CB3910;
+constexpr uint8_t read_site_file_call[]{0xe8,0xd9,0x63,0xa2,0x00,0x84,0xc0,0x0f,0x85,0xbc,0x28,0x00,0x00};
 constexpr uint8_t release_site_file_prologue[]{0x48, 0x8B, 0x01, 0x48, 0x83, 0xC1, 0x10, 0x48, 0x39, 0xC8};
 
 struct NativeSiteText {
@@ -328,7 +328,7 @@ int32_t draw_vehicles(void* state, const DTNewSaveWidgets* ui) {
     ui->checkbox("Isolate this save's fleet", &draft.isolate);
     describe(*ui, "Keep vehicle, attachment, and trailer ownership separate from the profile fleet.");
     ui->checkbox("Allow entry to vehicles that start on the map", &draft.allow_unowned);
-    describe(*ui, "Applies to unowned vehicles already spawned when the map starts. Taking the driver's seat claims the vehicle. Turn this off to require ownership or temporary access.");
+    describe(*ui, "Applies to unowned vehicles already spawned when the map starts. Driving a vehicle does not transfer ownership. Turn this off to require ownership or temporary access.");
     const bool detail_window = ui->size >= offsetof(DTNewSaveWidgets, end_settings) + sizeof(ui->end_settings) &&
                                ui->begin_settings && ui->end_settings;
     if (detail_window) {

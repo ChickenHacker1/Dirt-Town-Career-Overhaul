@@ -1,7 +1,7 @@
 name = "Cash Control"
-version = "0.2.10"
-description = "Choose an isolated wallet and starting cash when creating a single-player save."
-loader = "4.0.1"
-game = ["25c710534b58"]
+version = "0.3.6"
+description = "Choose a global or isolated cash account. Requires Save Manager 0.1.6."
+loader = "4.1.1"
+game = ["8bc760ee0dcf"]
 needs = ["cash_control.dll"]
 events = []

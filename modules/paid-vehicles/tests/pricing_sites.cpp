@@ -3,6 +3,29 @@
 #include "../mod.cpp"
 #include "../pricing_editor.cpp"
 
+static std::string steam_install;
+static uint64_t steam_id;
+
+extern "C" __declspec(dllexport) void* SteamAPI_SteamUser_v023() {
+    return &steam_id;
+}
+
+extern "C" __declspec(dllexport) uint64_t SteamAPI_ISteamUser_GetSteamID(void* client) {
+    assert(client == &steam_id);
+    return steam_id;
+}
+
+extern "C" __declspec(dllexport) void* SteamAPI_SteamApps_v008() {
+    return &steam_install;
+}
+
+extern "C" __declspec(dllexport) uint32_t SteamAPI_ISteamApps_GetAppInstallDir(
+        void* client, uint32_t id, char* folder, uint32_t size) {
+    assert(client == &steam_install && id == 5275590 && steam_install.size() < size);
+    std::memcpy(folder, steam_install.c_str(), steam_install.size() + 1);
+    return static_cast<uint32_t>(steam_install.size());
+}
+
 namespace {
 struct TestSite {
     alignas(uintptr_t) std::array<uint8_t, pricing_site::filename_offset + 0x20> storage{};
@@ -22,6 +45,84 @@ void write_file(const fs::path& path, std::string_view text) {
     std::ofstream file(path, std::ios::binary);
     file << text;
     assert(file);
+}
+
+void verify_shared_pc(const fs::path& root) {
+    const auto profiles = root / "Dirt Town";
+    assert(SetEnvironmentVariableW(L"APPDATA", root.c_str()));
+    const auto steam = GetModuleHandleW(nullptr);
+    steam_install = (root / "steamapps/common/Dirt Town").u8string();
+    const auto workshop = root / "steamapps/workshop/content/5275590";
+    const auto active = profiles / "456";
+    const auto other = profiles / "123";
+    const auto map = other / "sites/Test/Test.toml";
+    write_file(map, "name = 'Test'\n");
+    fs::create_directories(other / "mods");
+    assert(pricing_profile(profiles, {}, nullptr) == other);
+    fs::create_directories(active / "mods");
+    const auto pack = [](const fs::path& folder, const std::string& id) {
+        write_file(folder / "mod.toml", "format = 2\nid = '" + id +
+                   "'\n[[item]]\nid = '" + id + "'\nfile = 'loader.toml'\n");
+        write_file(folder / "loader.toml", "[[seat]]\n[[body]]\nname = 'bucket'\n");
+    };
+    pack(other / "mods/private", "private_loader");
+    pack(active / "workshop-mods/1234", "cached_loader");
+    pack(workshop / "5678", "steam_loader");
+    const auto hot = packaged_prices(root, root / "mods/.cache/HOT/paid_vehicles.1.dll");
+    assert(hot.empty());
+    assert(packaged_prices(root, root / "normal" / "paid_vehicles.dll") == root / "normal" / "prices.toml");
+    const auto unknown = pricing_paths({}, steam);
+    assert(unknown.roots == std::vector<fs::path>{workshop});
+    const auto fallback = scan(unknown.roots, hot);
+    assert(fallback.available && fallback.entries.size() == 1 && fallback.entries.front().item == "steam_loader");
+    assert(fallback.entries.front().price == 75000);
+    steam_id = (uint64_t{0x01100001} << 32) | 456;
+    const auto menu = pricing_paths({}, steam);
+    assert((menu.roots == std::vector<fs::path>{active / "mods", active / "workshop-mods", workshop}));
+    assert(pricing_paths(root / "data/sites/stock.toml", steam).roots == menu.roots);
+    const auto overrides = root / "personal.toml";
+    write_file(overrides, "[overrides.cached_loader]\ncached_loader = 12345\n");
+    const auto quotes = scan(menu.roots, hot, overrides);
+    assert(quotes.entries.size() == 2 && quotes.entries.front().item == "cached_loader");
+    assert(quotes.entries.front().price == 12345 && quotes.entries.back().item == "steam_loader");
+    const auto local = pricing_paths(map, steam);
+    assert((local.roots == std::vector<fs::path>{fs::canonical(other) / "mods", workshop}));
+    steam_id = 789;
+    assert(pricing_paths({}, steam).roots == unknown.roots);
+    steam_id = 0;
+    steam_install.clear();
+    std::puts("Shared PC, local map, ambiguous profile, Workshop and hot reload pricing passed.");
+}
+
+void verify_workshop_catalog(const fs::path& root) {
+    const auto game_copy = root / "play/game";
+    const auto content = root / "steamapps/workshop/content/5275590";
+    const auto steam = GetModuleHandleW(nullptr);
+    assert(workshop_root(game_copy, steam) == root / "workshop/content/5275590");
+    steam_install = (root / "steamapps/common/Dirt Town/").u8string();
+    assert(workshop_root(game_copy, steam) == root / "workshop/content/5275590");
+    const auto defaults = root / "prices.toml";
+    write_file(defaults, "[prices]\nloader = 75000\nvehicle = 25000\n");
+    for (const auto subscription : {"101", "102"}) {
+        const auto pack = content / subscription;
+        write_file(pack / "mod.toml", "format = 2\nid = 'pack'\n[[item]]\nid = 'compact'\nfile = 'compact.toml'\n");
+        write_file(pack / "compact.toml", "[[seat]]\n[[body]]\nname = 'bucket'\n");
+    }
+    assert(workshop_root(root / "steamapps/common/Dirt Town", nullptr) == content);
+    assert(workshop_root(game_copy, steam) == content);
+    const auto scan_copy = [&] { return scan({workshop_root(game_copy, steam)}, defaults); };
+    const StationRow row{"compact", "Compact loader", 0, 0x100};
+    const auto quotes = scan_copy();
+    assert(quotes.warnings.empty() && quotes.entries.size() == 1);
+    const auto offers = shop_offers({&row, 1}, 0, quotes);
+    assert(offers.size() == 1 && offers.front().category == "loader" && offers.front().price == 75000);
+    write_file(content / "102/paid-vehicles.toml", "[prices]\ncompact = 1000\n");
+    const auto conflict = scan_copy();
+    assert(conflict.entries.empty() && conflict.warnings.size() == 1);
+    write_file(content / "102/paid-vehicles.toml", "");
+    write_file(content / "102/compact.toml", "[[seat]]\n");
+    assert(scan_copy().entries.empty());
+    std::puts("Workshop discovery from a separate game copy, matching duplicates and conflicting definitions passed.");
 }
 
 double scale(uintptr_t site) {
@@ -296,6 +397,8 @@ int wmain() {
     assert(n && n < MAX_PATH);
     const auto fixture = fs::path(executable).parent_path();
     const auto profile = fixture / (L"profiles-" + std::to_wstring(GetCurrentProcessId())) / L"Dirt Town";
+    verify_shared_pc(profile.parent_path() / "shared-pc");
+    verify_workshop_catalog(profile.parent_path() / "workshop-test");
     const auto map_a = profile / L"123/sites/Valley/Valley.toml";
     const auto map_b = profile / L"123/sites/Quarry/Quarry.toml";
     const auto map_c = profile / L"123/sites/Depot/Depot.toml";

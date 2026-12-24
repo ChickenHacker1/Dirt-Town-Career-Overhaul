@@ -1,6 +1,6 @@
 # Paid Vehicles ownership API
 
-Native code mods can use this API in Paid Vehicles 0.1.15 and later. For example, a mission can check whether the player owns an excavator or grant one for completing a job. The API operates on the active single-player save when Paid Vehicles ownership is enabled.
+Native code mods can use this API in Paid Vehicles 0.1.15 and later. For example, a mission can check whether the player owns an excavator or grant one for completing a job. In 0.4.18 gameplay requires Save Manager 0.1.13. The ownership API uses the local player's fleet. A guest uses their profile. A host keeps the existing save or profile scope. Calls do not target other players. The access and placed-vehicle APIs remain single-player only.
 
 ## Connect to Paid Vehicles
 
@@ -35,10 +35,10 @@ Use the built-in catalog ID for stock equipment and the manifest item ID for off
 | Call | Effect |
 | --- | --- |
 | `get_owned(site, item_id)` | Read the model's ownership in the current save. |
-| `set_owned(site, item_id, 1)` | Grant one unit of the model for dispatch. |
-| `set_owned(site, item_id, 0)` | Revoke the model's Paid Vehicles dispatch access. Existing equipment stays on the site. |
+| `set_owned(site, item_id, 1)` | Grant one unit if none is owned. Preserve any existing quantity. |
+| `set_owned(site, item_id, 0)` | Clear all owned copies of the model. Existing equipment stays on the site. |
 
-The setter is idempotent. Ownership is recorded in the player profile on ordinary sites and in the active terrain save on sites with **Map-only ownership**. Grants and revocations carry no charge or refund.
+Version 1 reports owned when at least one copy is owned. The setter is idempotent. Ownership is recorded in the player profile on ordinary sites and in the active Save Manager playthrough on sites with **Map-only ownership**. Grants and revocations carry no charge or refund.
 
 ## Read shop prices and affordability
 
@@ -46,7 +46,7 @@ Paid Vehicles 0.1.17 extends the same version 1 table with `visit_vehicles`. Che
 
 Read offers again when you need the current price or affordability. The visitor uses the active site's [map pricing and player fallback mode](PRICING.md) even before opening the Shop. Since 0.3.7, the visitor lists only vehicles the game allows the Forward Station to dispatch.
 
-Paid Vehicles uses Cash Control's active map wallet when available. The prerelease `PVGetCashGroup` and `PVGetLinkedRun` compatibility exports return `0` in this single-map release.
+This migration build uses native credits. Keep legacy Cash Control out of the test installation. The prerelease `PVGetCashGroup` and `PVGetLinkedRun` compatibility exports return `0` in this single-map release.
 
 | Result | Meaning |
 | --- | --- |
@@ -57,7 +57,7 @@ Paid Vehicles uses Cash Control's active map wallet when available. The prerelea
 
 ## Lend or lock a placed vehicle
 
-Paid Vehicles 0.1.27 adds the separate `PVGetVehicleAccessApi` export. `PVGetOwnershipApi` version 1 remains compatible with existing callers. Use the same stock or manifest model ID as the Shop. An override applies to every placed copy of that model on the active site, including modded vehicles. Since 0.3.3, the map's **Restrict access to unowned vehicles** setting governs entry by default. When it is off, taking control of a placed vehicle records ownership in the current fleet.
+Paid Vehicles 0.1.27 adds the separate `PVGetVehicleAccessApi` export. `PVGetOwnershipApi` version 1 remains compatible with existing callers. Use the same stock or manifest model ID as the Shop. An override applies to every placed copy of that model on the active site, including modded vehicles. Since 0.3.3, the map's **Restrict access to unowned vehicles** setting governs entry by default. As of 0.4.7, driving a vehicle never grants ownership.
 
 | Call or rule | Effect |
 | --- | --- |

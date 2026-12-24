@@ -20,6 +20,11 @@ inline void* find_local_launch_draft(const char* section_id);
 namespace detail {
 namespace fs = std::filesystem;
 constexpr unsigned new_action = 1;
+// Command 2 hosts an existing save. Only 3 requests a fresh hosted site.
+constexpr unsigned host_new_action = 3;
+inline bool starts_new_save(unsigned action) {
+    return action == new_action || action == host_new_action;
+}
 constexpr size_t path_stride = 0x28;
 
 // The native register command carries an action, row, and optional string data.
@@ -32,8 +37,9 @@ struct Command {
     size_t text_size;
     char storage[16];
     uint64_t detail;
+    uint8_t flags;
 };
-static_assert(sizeof(Command) == 0x40 && offsetof(Command, row) == 8);
+static_assert(sizeof(Command) == 0x48 && offsetof(Command, flags) == 0x40 && offsetof(Command, row) == 8);
 using Menu = Command* (*)(Command*, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 using Resolve = Command* (*)(Command*, uintptr_t, Command*);
 struct NativeChoices { uintptr_t data; size_t size; };
@@ -48,6 +54,7 @@ struct Draft {
     fs::path map;
     std::vector<Contribution> sections;
     bool site_changed = false;
+    unsigned action = new_action;
 };
 
 inline const MLApi* loader;
@@ -63,6 +70,14 @@ inline thread_local uintptr_t register_board;
 inline thread_local std::optional<Draft> draft;
 inline thread_local std::optional<Draft> approved;
 inline thread_local const Draft* launching;
+inline thread_local const Draft* drawing;
+
+inline const void* find_settings_draft(const char* id) {
+    if (drawing)
+        for (const auto& section : drawing->sections)
+            if (std::strcmp(section.provider->module_id, id) == 0) return section.state;
+    return nullptr;
+}
 
 struct Section {
     const DTNewSaveProvider* provider;
@@ -90,7 +105,7 @@ inline int32_t register_section(const DTNewSaveProvider* provider, int32_t prior
 }
 
 inline constexpr DTNewSaveRuntime runtime{
-    DT_NEW_SAVE_RUNTIME_V1, sizeof(DTNewSaveRuntime), &register_section, &find_local_launch_draft
+    DT_NEW_SAVE_RUNTIME_V1, sizeof(DTNewSaveRuntime), &register_section, &find_local_launch_draft, &find_settings_draft
 };
 
 inline void sort_sections() {
@@ -143,9 +158,9 @@ inline std::basic_string<Char> read_string(uintptr_t address) {
 }
 
 inline fs::path map_at(size_t row) {
-    struct Range { uintptr_t first, end; } range{};
-    if (!read(register_paths, &range, sizeof range) || !range.first || range.end < range.first ||
-        (range.end - range.first) % path_stride || row >= (range.end - range.first) / path_stride) return {};
+    struct Range { uintptr_t first, count; } range{};
+    if (!read(register_paths, &range, sizeof range) || !range.first || row >= range.count ||
+        row > (UINTPTR_MAX - range.first) / path_stride) return {};
     return fs::path(read_string<wchar_t>(range.first + row * path_stride)).lexically_normal();
 }
 
@@ -157,15 +172,18 @@ inline void discard(std::optional<Draft>& selection) {
     selection.reset();
 }
 
-inline void begin_draft(size_t row) {
+inline void begin_draft(size_t row, unsigned action) {
     discard(approved);
     try {
         auto map = map_at(row);
         if (!map.is_absolute() || _wcsicmp(map.extension().c_str(), L".toml") != 0) return;
-        draft.emplace(Draft{row, std::move(map), {}});
+        draft.emplace(Draft{row, std::move(map), {}, false, action});
         draft->sections.reserve(registered.size());
         for (const auto& section : registered) {
             const auto* provider = section.provider;
+            // Linked Saves writes its group registry before the game resolves
+            // the network role. Its save groups support single-player only.
+            if (action == host_new_action && std::strcmp(provider->module_id, "linked_saves") == 0) continue;
             if (auto* state = provider->begin(draft->map.c_str())) draft->sections.push_back({provider, state});
         }
         if (draft->sections.empty()) draft.reset();
@@ -295,12 +313,28 @@ inline constexpr DTNewSaveWidgets widgets{
         ImGui::PopTextWrapPos();
         ImGui::SameLine(offset);
         ImGui::TextUnformatted(value);
+    },
+    +[](const char* label, int32_t enabled) -> int32_t {
+        ImGui::BeginDisabled(!enabled);
+        const bool clicked = paper_button(label);
+        ImGui::EndDisabled();
+        return clicked;
+    },
+    +[](const char* button, const char* title, const char* field, const char* confirm,
+        char* value, size_t capacity) -> int32_t {
+        const auto result = paper_name_dialog(button, title, field, confirm, value, capacity);
+        detail_handles_escape |= result != NameDialogResult::idle;
+        return static_cast<int32_t>(result);
     }
 };
 
 enum class Choice { wait, cancel, start };
 
 inline bool draw_sections(const Draft& settings, PaperTypography type) {
+    struct Scope {
+        const Draft* previous;
+        ~Scope() { drawing = previous; }
+    } scope{std::exchange(drawing, &settings)};
     bool valid = true;
     const bool show_titles = settings.sections.size() > 1;
     for (const auto& section : settings.sections) {
@@ -328,14 +362,15 @@ inline Choice draw_settings(Draft& settings, PaperTypography type) {
         const PaperSettingsBody body("##settings", viewport.WorkSize.y * 0.58f, paper_button_outset() + 1.f);
         valid = draw_sections(settings, type);
     }
-    if (settings.site_changed) ImGui::TextWrapped("The site changed. Cancel and choose New again.");
+    if (settings.site_changed) ImGui::TextWrapped("The site changed. Cancel and select the site again.");
     paper_rule();
     const bool cancel = paper_button("Cancel") || dialog.close_requested() ||
                         (!detail_handles_escape && ImGui::IsKeyPressed(ImGuiKey_Escape, false));
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
     ImGui::BeginDisabled(!valid || settings.site_changed);
-    const bool start = paper_button("Start New Save", {}, PaperAction::primary);
+    const char* start_label = settings.action == host_new_action ? "Host New Save" : "Start New Save";
+    const bool start = paper_button(start_label, {}, PaperAction::primary);
     ImGui::EndDisabled();
     if (cancel) {
         dialog.close();
@@ -359,15 +394,18 @@ inline Command* draw_menu(Command* out, uintptr_t renderer, uintptr_t paths, uin
                           uintptr_t a, uintptr_t b, uintptr_t c) {
     const auto menu = reinterpret_cast<Menu>(original_menu);
     if (!installed) return menu(out, renderer, paths, board, a, b, c);
+    // An approved draft belongs to the action emitted by the previous register draw.
+    // If control returned to this menu without launching, expire that draft.
+    discard(approved);
     if (!discovery_complete) discover_sections();
     if (registered.empty()) return menu(out, renderer, paths, board, a, b, c);
     register_paths = paths;
     register_board = board;
     const auto result = menu(out, renderer, paths, board, a, b, c);
     register_paths = register_board = 0;
-    if (out->action && out->action != new_action) {
+    if (out->action) {
         discard(draft);
-        discard(approved);
+        if (approved && (out->action != approved->action || out->row != approved->row)) discard(approved);
     }
     return result;
 }
@@ -376,15 +414,16 @@ inline Command* draw_menu(Command* out, uintptr_t renderer, uintptr_t paths, uin
 template<size_t index>
 inline Command* resolve_action(Command* out, uintptr_t board, Command* input) {
     const auto resolve = reinterpret_cast<Resolve>(original_resolve[index]);
-    if (!register_paths || (!draft && input->action != new_action)) return resolve(out, board, input);
+    if (!register_paths || (!draft && !starts_new_save(input->action))) return resolve(out, board, input);
     const auto frame = capture(*loader);
     const FrameScope scope(frame);
-    if (!draft && scope) begin_draft(input->row);
+    if (!draft && scope) begin_draft(input->row, input->action);
     if (!draft) return resolve(out, board, input);
     const auto choice = scope ? draw_settings(*draft, paper_typography(frame)) : Choice::wait;
     input->action = 0;
     if (choice == Choice::start) {
-        input->action = new_action;
+        input->action = draft->action;
+        input->flags = 0;
         input->row = draft->row;
         input->extra = input->detail = input->text_size = 0;
         input->text[0] = '\0';
@@ -402,8 +441,13 @@ inline int draw_save_warning(const char* id, void* title, void* message, NativeC
     const FrameScope scope(frame);
     if (!draft && scope) {
         int row = -1;
-        constexpr uintptr_t rejected_save_row = 0x230;
-        if (read(register_board + rejected_save_row, &row, sizeof row) && row >= 0) begin_draft(row);
+        constexpr uintptr_t rejected_save_row = 0x2C8;
+        // Native Start Fresh selects New or Host New from this flag at 0x12EA86F.
+        constexpr uintptr_t rejected_save_host = 0x2CC;
+        uint8_t hosting = 0;
+        if (read(register_board + rejected_save_row, &row, sizeof row) && row >= 0 &&
+            read(register_board + rejected_save_host, &hosting, sizeof hosting))
+            begin_draft(row, hosting ? host_new_action : new_action);
     }
     if (!draft) return action;
     const auto choice = scope ? draw_settings(*draft, paper_typography(frame)) : Choice::wait;
@@ -442,14 +486,14 @@ inline void* find_local_launch_draft(const char* module_id) {
 
 inline bool install(const MLApi& api, const char* id) {
     using namespace detail;
-    if (!framework::gui::detail::game_is(api, "25c710534b58") || !api.HookCall) return false;
+    if (!framework::gui::detail::game_is(api, "8bc760ee0dcf") || !api.HookCall) return false;
     loader = &api;
     runtime_id = id;
-    installed = api.HookCall(id, 0x8EB689, 0x1294410, reinterpret_cast<void*>(&draw_menu), &original_menu) &&
-        api.HookCall(id, 0x1297E57, 0x127E210, reinterpret_cast<void*>(&resolve_action<0>), &original_resolve[0]) &&
-        api.HookCall(id, 0x129687F, 0x127E210, reinterpret_cast<void*>(&resolve_action<1>), &original_resolve[1]) &&
-        api.HookCall(id, 0x1296295, 0x12793C0, reinterpret_cast<void*>(&draw_save_warning), &original_save_warning) &&
-        api.HookCall(id, 0x930614, 0x909040, reinterpret_cast<void*>(&run_site), &original_run);
+    installed = api.HookCall(id, 0x93F0A7, 0x12E7070, reinterpret_cast<void*>(&draw_menu), &original_menu) &&
+        api.HookCall(id, 0x12EC63F, 0x12CDF10, reinterpret_cast<void*>(&resolve_action<0>), &original_resolve[0]) &&
+        api.HookCall(id, 0x12EAF57, 0x12CDF10, reinterpret_cast<void*>(&resolve_action<1>), &original_resolve[1]) &&
+        api.HookCall(id, 0x12E93FE, 0x12C9C20, reinterpret_cast<void*>(&draw_save_warning), &original_save_warning) &&
+        api.HookCall(id, 0x99206C, 0x969D30, reinterpret_cast<void*>(&run_site), &original_run);
     return installed;
 }
 } // namespace framework::gui::new_save

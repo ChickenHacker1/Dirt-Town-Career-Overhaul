@@ -1,9 +1,11 @@
 # Debug: Despawn all equipment
 
-On foot in a local single-player site, open the Mod Loader’s **F10 Spawner**. Under the equipment list, select **Paid Vehicles: Debug despawn all equipment**. The button is available on the Machines, Attachments, and Trailers tabs.
+In single-player or as the multiplayer host, step out of your vehicle and open the Mod Loader’s **F10 Spawner**. Under the equipment list, select **Paid Vehicles: Debug despawn all equipment**. The button is available on the Machines, Attachments, and Trailers tabs. Guests cannot run cleanup.
 
 The confirmation shows how many placed items the action will attempt to remove. Choose **Despawn equipment** to run cleanup on the next simulation update. Choose **Cancel** or **Esc** to close the confirmation. If the roster changes, open a fresh confirmation.
 
-Cleanup covers owned and unowned vehicles, trailers, and equipment across the site. It includes loose and fitted attachments such as loader buckets. The Forward Station and player characters stay on the map.
+Cleanup covers all players' vehicles, trailers, loose and fitted attachments, and unowned equipment. The Forward Station, player characters and the site's ore load-out stay in place. This protects the assigned Track Feeder, each ore truck and its Tipper body. Personal copies of those models are included in cleanup.
 
-Dirt Town handles removal of connected groups and may keep occupied, loaded, or unsafe-to-remove equipment. The result shows how many items were removed. Individual refusals appear in the Paid Vehicles log under `mods/logs`. Cleanup preserves terrain, ownership, and balance. A later game save can keep the removals.
+The host can clear parked vehicles even when a guest's PC is still simulating them. Have all drivers and passengers step out first. Occupied vehicles and unsafe connections can prevent removal. If a vehicle remains, check the Paid Vehicles log under `mods/logs` for the reason, then run cleanup again when it is safe.
+
+The result shows how many items were removed. Cleanup preserves terrain, ownership and balance. If cleanup removes a vehicle before the Forward Station processes its sale, the owner can dispatch it again and receives no payout. A later game save can keep the removals.

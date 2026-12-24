@@ -7,6 +7,7 @@ namespace {
 using namespace cleanup;
 using native_machines::dispatch_targets_offset;
 constexpr size_t slots = 12;
+constexpr char remote_refusal[] = "someone is driving it";
 enum class Connection { payload, attachment, tow_eye, carrier };
 struct Machine {
     uintptr_t vtable;
@@ -24,6 +25,7 @@ struct World {
     std::array<native_machines::ModelId, slots> ids{}, attachment_ids{};
     std::array<std::vector<size_t>, slots> groups{};
     std::array<const char*, slots> refusals{};
+    std::array<int32_t, slots> simulators{};
     std::array<bool, slots> non_heads{}, fails{}, occupied{};
     std::array<uintptr_t, carried_vehicle_virtual_offset / sizeof(uintptr_t) + 1> vtable{};
     std::vector<size_t> attempts;
@@ -33,7 +35,7 @@ struct World {
     bool retain_parent_link = false;
     std::set<std::string_view> owned;
     bool on_foot = true;
-    bool online = false;
+    bool sale_pending = false;
     bool ownership = true;
     uint64_t token = 1;
     size_t phase_calls = 0;
@@ -46,12 +48,14 @@ struct World {
     World() {
         using namespace native_machines;
         write(world_machines_offset, reinterpret_cast<uintptr_t>(machines.data()));
-        write(world_machines_end_offset, reinterpret_cast<uintptr_t>(machines.data() + machines.size()));
+        write(world_machines_count_offset, machines.size());
         write(world_model_data_offset, reinterpret_cast<uintptr_t>(metadata.data()));
-        write(world_model_data_end_offset, reinterpret_cast<uintptr_t>(metadata.data() + metadata.size()));
+        write(world_model_data_count_offset, metadata.size());
+        write(simulators_offset, reinterpret_cast<uintptr_t>(simulators.data()));
+        write(simulator_count_offset, simulators.size());
         write(dispatch_targets_offset, uint64_t{0xFFFFFFFFFFFFFFFFull});
         write(hitchable_machines_offset, reinterpret_cast<uintptr_t>(hitchables.data()));
-        write(hitchable_machines_end_offset, reinterpret_cast<uintptr_t>(hitchables.data() + hitchables.size()));
+        write(hitchable_machines_count_offset, hitchables.size());
         vtable[work_attachment_virtual_offset / sizeof(uintptr_t)] = reinterpret_cast<uintptr_t>(+[](uintptr_t machine) {
             const auto& object = *reinterpret_cast<const Machine*>(machine);
             return object.connection == Connection::attachment ? object.endpoint : uintptr_t{};
@@ -95,7 +99,7 @@ void setup(World& instance) {
     shim.Toast = +[](const char* message) { messages.emplace_back(message); };
     loader = &shim;
     installed = true;
-    original_tick = reinterpret_cast<void*>(+[](uintptr_t, bool) { ++world->phase_calls; });
+    original_tick = reinterpret_cast<void*>(+[](uintptr_t) { ++world->phase_calls; });
     engine = {
         +[](uintptr_t site) { assert(site == world->site()); return world->on_foot; },
         +[](uintptr_t, uintptr_t machine) {
@@ -109,15 +113,21 @@ void setup(World& instance) {
             return !world->non_heads[index] &&
                 (!world->attachment_ids[index].data || world->objects[index].parent == 0);
         },
-        +[](uintptr_t, size_t index) { return world->refusals[index]; },
+        +[](uintptr_t site, size_t index) -> const char* {
+            if (world->occupied[index]) return "someone is in it";
+            if (world->refusals[index]) return world->refusals[index];
+            if (world->simulators[index] != static_cast<int32_t>(native_machines::local_player(site)))
+                return remote_refusal;
+            return nullptr;
+        },
         +[](NativeIndices* out, uintptr_t, size_t index) {
             const auto& members = world->groups[index];
             auto* data = new size_t[members.size() + 1];
             data[0] = index;
             std::copy(members.begin(), members.end(), data + 1);
             const auto first = reinterpret_cast<uintptr_t>(data);
-            const auto end = first + (members.size() + 1) * sizeof(size_t);
-            *out = {first, end, end};
+            const auto count = members.size() + 1;
+            *out = {first, count, count};
             return out;
         },
         +[](uintptr_t, size_t index) { return world->occupied[index]; },
@@ -170,6 +180,7 @@ void setup(World& instance) {
             assert(bytes >= sizeof(size_t) && bytes % sizeof(size_t) == 0);
             delete[] reinterpret_cast<size_t*>(address);
         },
+        remote_refusal,
     };
 }
 
@@ -193,10 +204,10 @@ void verify_scope_and_changes() {
     begin_review(fixture.site());
     assert(!review);
     fixture.ownership = true;
-    fixture.online = true;
+    fixture.write(native_build::online_offset, uint8_t{1}); // Guest
     begin_review(fixture.site());
     assert(!review);
-    fixture.online = false;
+    fixture.write(native_build::online_offset, uint8_t{0});
     fixture.write(editor_mode_offset, uint8_t{1});
     begin_review(fixture.site());
     assert(!review);
@@ -226,21 +237,159 @@ void verify_scope_and_changes() {
     assert(review && review->machines.size() == 1);
     queued = std::exchange(review, std::nullopt);
     ++fixture.token; // A new visit can reuse the same native address.
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     expect_message("active site or ownership mode changed");
 
     begin_review(fixture.site());
     queued = std::exchange(review, std::nullopt);
     fixture.put(4, "dozer");
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     expect_message("placed equipment roster changed");
 
     begin_review(fixture.site());
     queued = std::exchange(review, std::nullopt);
     fixture.on_foot = false;
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     expect_message("Step out");
     assert(fixture.attempts.empty() && fixture.phase_calls == 3);
+}
+
+void verify_loadout_cleanup() {
+    using namespace native_machines;
+    for (bool hosted : {false, true}) {
+        World fixture;
+        setup(fixture);
+        const auto site = fixture.site();
+        fixture.write(native_build::online_offset, uint8_t(hosted));
+        fixture.write(native_build::host_offset, uint8_t(hosted));
+        fixture.put(0, "feeder");
+        fixture.put(1, "hooklift");
+        fixture.put(2, "tipper", true);
+        fixture.tow(1, 2, Connection::carrier);
+        fixture.put(3, "forward_station");
+        fixture.put(4, "hooklift");
+        fixture.put(5, "tipper", true);
+        fixture.tow(4, 5, Connection::carrier);
+        fixture.put(6, "feeder");
+        fixture.put(7, "loose_bucket", true);
+        fixture.put(8, "hooklift");
+        fixture.put(9, "trailer", true);
+        fixture.put(10, "player", false, true);
+        assert(snapshot(site).front().slot == 0); // Inactive feeder index defaults to zero.
+        fixture.write(loadout_active_offset, uint8_t{1});
+        fixture.write(loadout_feeder_offset, size_t{0});
+        std::array<uint8_t, loadout_stride * 2> rows{};
+        rows.fill(0xff);
+        auto assign = [&](size_t offset, int32_t slot) {
+            std::memcpy(rows.data() + offset, &slot, sizeof slot);
+        };
+        assign(loadout_truck_offset, 1);
+        assign(loadout_tipper_offset, 2);
+        assign(loadout_stride + loadout_truck_offset, 8);
+        fixture.write(loadout_rows_offset, reinterpret_cast<uintptr_t>(rows.data()));
+        fixture.write(loadout_count_offset, size_t{2});
+        auto queue = [&] {
+            begin_review(site);
+            assert(review && review->machines.size() == 5);
+            queued = std::exchange(review, std::nullopt);
+        };
+        queue();
+        fixture.write(loadout_feeder_offset, size_t{6});
+        after_roster_tick(site);
+        expect_message("roster changed");
+        fixture.write(loadout_feeder_offset, size_t{0});
+        queue();
+        assign(loadout_stride + loadout_truck_offset, 4);
+        after_roster_tick(site);
+        expect_message("roster changed");
+        assign(loadout_stride + loadout_truck_offset, 8);
+        if (hosted) {
+            queue();
+            fixture.write(native_build::host_offset, uint8_t{0});
+            after_roster_tick(site);
+            expect_message("active site");
+            fixture.write(native_build::host_offset, uint8_t{1});
+            queue();
+            fixture.sale_pending = true;
+            after_roster_tick(site);
+            expect_message("Forward Station");
+            fixture.sale_pending = false;
+        }
+        assert(fixture.attempts.empty() && fixture.detach_attempts.empty());
+        fixture.groups[6] = {0}; // Never remove a protected member indirectly.
+        queue();
+        after_roster_tick(site);
+        expect_message("removed 4 of 5");
+        assert(fixture.machines[6] && fixture.machines[0]);
+        fixture.groups[6].clear();
+        begin_review(site);
+        assert(review && review->machines.size() == 1);
+        queued = std::exchange(review, std::nullopt);
+        after_roster_tick(site);
+        for (auto i : {0, 1, 2, 3, 8, 10}) assert(fixture.machines[i]);
+        for (auto i : {4, 5, 6, 7, 9}) assert(!fixture.machines[i]);
+        assert(fixture.objects[2].parent == fixture.machines[1] && fixture.detach_attempts.size() == 1);
+        begin_review(site);
+        assert(!review);
+        expect_message("no placed equipment");
+    }
+}
+
+void verify_client_cleanup() {
+    World fixture;
+    setup(fixture);
+    const auto site = fixture.site();
+    fixture.write(native_build::online_offset, uint8_t{1});
+    fixture.write(native_build::host_offset, uint8_t{1});
+    fixture.put(0, "forward_station");
+    fixture.put(1, "loader"); // Host and client deployed identical models.
+    fixture.put(2, "loader");
+    fixture.put(3, "bucket", true);
+    fixture.groups[2] = {3};
+    fixture.tow(2, 3, Connection::attachment);
+    fixture.put(4, "loader");
+    fixture.put(5, "trailer", true);
+    fixture.put(6, "truck");
+    fixture.put(7, "dozer");
+    fixture.put(8, "loose_bucket", true);
+    fixture.put(9, "roller");
+    for (auto i : {2, 3, 4, 5, 6, 7, 8}) fixture.simulators[i] = 1;
+    fixture.simulators[9] = -1;
+    fixture.tow(4, 5, Connection::tow_eye);
+    fixture.refusals[6] = "set down what it carries first";
+    fixture.refusals[7] = "someone is driving it"; // Same text, different native return address.
+    const auto before = fixture.simulators;
+    assert(engine.refusal(site, 2) == remote_refusal);
+    assert(!remove_stale_linked_vehicle(site, 8));
+    assert(tool_removal(site, 8, UINT32_MAX) == ToolRemoval::blocked);
+    begin_review(site);
+    assert(review && review->machines.size() == 9);
+    queued = std::exchange(review, std::nullopt);
+    fixture.occupied[4] = true; // Client climbs in after host confirmation.
+    after_roster_tick(site);
+    assert((fixture.attempts == std::vector<size_t>{1, 2, 8}));
+    assert(!fixture.machines[2] && !fixture.machines[3] && fixture.machines[0]);
+    assert(fixture.machines[4] && fixture.machines[5] && fixture.detach_attempts.empty());
+    assert(fixture.simulators == before);
+    expect_message("removed 4 of 9");
+
+    fixture.occupied[4] = false;
+    begin_review(site);
+    queued = std::exchange(review, std::nullopt);
+    after_roster_tick(site);
+    assert(!fixture.machines[4] && !fixture.machines[5] && fixture.detach_attempts.size() == 1);
+    assert(fixture.machines[6] && fixture.machines[7] && fixture.machines[9]);
+    expect_message("removed 2 of 5");
+
+    // A simulator refusal can mask a missing or incorrectly fitted attachment.
+    fixture.put(2, "loader");
+    fixture.put(3, "bucket", true);
+    fixture.non_heads[3] = true;
+    begin_review(site);
+    queued = std::exchange(review, std::nullopt);
+    after_roster_tick(site);
+    assert(fixture.machines[2] && fixture.machines[3]);
+    expect_message("removed 0 of 5");
 }
 
 void verify_groups_and_refusals() {
@@ -269,7 +418,7 @@ void verify_groups_and_refusals() {
     begin_review(fixture.site());
     assert(review && review->machines.size() == 10);
     queued = std::exchange(review, std::nullopt);
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     assert((fixture.attempts == std::vector<size_t>{1, 2, 6, 7, 9, 11, 4}));
     assert(fixture.machines[0] && fixture.machines[10] && !fixture.machines[4] &&
            !fixture.machines[6] && !fixture.machines[11] && fixture.owned.count("pickup"));
@@ -277,7 +426,7 @@ void verify_groups_and_refusals() {
     assert(fixture.machines[5] && !fixture.machines[7] && fixture.machines[8] && fixture.machines[9]);
     assert((fixture.detach_attempts == std::vector<uintptr_t>{trailer}) && !fixture.objects[4].parent);
     expect_message("removed 7 of 10");
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     assert(fixture.attempts.size() == 7 && fixture.machines[5] && fixture.machines[10]);
 }
 
@@ -287,7 +436,7 @@ void verify_linked_removal() {
     fixture.put(1, "dozer");
     fixture.put(2, "dozer");
     fixture.put(3, "trailer", true);
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
 
     fixture.groups[1] = {3};
     assert(!remove_stale_linked_vehicle(fixture.site(), 1));
@@ -305,7 +454,7 @@ void verify_tow_cleanup() {
         begin_review(fixture.site());
         assert(review);
         queued = std::exchange(review, std::nullopt);
-        after_roster_tick(fixture.site(), false);
+        after_roster_tick(fixture.site());
     };
     for (const bool tug_first : {false, true}) {
         World fixture;
@@ -322,6 +471,32 @@ void verify_tow_cleanup() {
         assert((fixture.attempts == std::vector<size_t>{1, 9}));
         assert((fixture.detach_attempts == std::vector<uintptr_t>{tail_handle}));
         expect_message("removed 2 placed items.");
+    }
+    {
+        World fixture;
+        setup(fixture);
+        fixture.put(1, "large_bucket", true);
+        fixture.put(3, "large_loader");
+        fixture.tow(3, 1, Connection::attachment);
+        fixture.phase_calls = 1;
+        const auto site = fixture.site();
+        assert(tool_removal(site, 1, 3) == ToolRemoval::separate);
+        assert(!fixture.detach_attempts.size());
+        fixture.groups[3] = {1};
+        assert(tool_removal(site, 1, 3) == ToolRemoval::with_vehicle);
+        fixture.groups[3].clear();
+        fixture.groups[1] = {3};
+        assert(!remove_sale_tool(site, 1) && fixture.detach_attempts.empty());
+        fixture.groups[1].clear();
+        fixture.occupied[3] = true;
+        assert(!remove_sale_tool(site, 1) && fixture.detach_attempts.empty());
+        fixture.occupied[3] = false;
+        fixture.refuse_detach = true;
+        assert(!remove_sale_tool(site, 1) && fixture.machines[3] && fixture.machines[1]);
+        fixture.refuse_detach = false;
+        assert(remove_sale_tool(site, 1) && !fixture.machines[1] && fixture.machines[3]);
+        fixture.put(8, "large_bucket", true);
+        assert(remove_sale_tool(site, 8) && !fixture.machines[8] && fixture.machines[3]);
     }
     for (const bool native_group : {false, true}) {
         World fixture;
@@ -471,9 +646,11 @@ void verify_tow_cleanup() {
     }
 }
 
-void verify_confirmation() {
+void verify_confirmation(bool hosted) {
     World fixture;
     setup(fixture);
+    fixture.write(native_build::online_offset, uint8_t(hosted));
+    fixture.write(native_build::host_offset, uint8_t(hosted));
     fixture.put(1, "dozer");
     fixture.put(3, "unknown_workshop_id");
     fixture.put(7, "forward_station");
@@ -545,7 +722,7 @@ void verify_confirmation() {
     assert(!review && !queued && fixture.machines[1]);
     io.AddKeyEvent(ImGuiKey_Escape, false);
     draw();
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     assert(fixture.attempts.empty());
 
     const auto confirm = [&](bool eligible) {
@@ -568,7 +745,7 @@ void verify_confirmation() {
     confirm(false);
     expect_message("placed equipment roster changed");
     fixture.machines[8] = 0;
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     assert(fixture.attempts.empty());
     open();
     draw(false);
@@ -577,7 +754,7 @@ void verify_confirmation() {
     // Confirmation queues removal for the simulation step.
     confirm(true);
     assert(fixture.attempts.empty());
-    after_roster_tick(fixture.site(), false);
+    after_roster_tick(fixture.site());
     assert(!queued && !fixture.machines[1] && fixture.attempts.size() == 2);
     assert(!fixture.machines[3] && fixture.machines[7]);
     expect_message("removed 2 placed items.");
@@ -594,17 +771,21 @@ void verify_confirmation() {
 } // namespace
 
 uint64_t gameplay_session_token(uintptr_t site) {
-    return site == world->site() && !world->online ? world->token : 0;
+    return site == world->site() && !native_build::guest(site) ? world->token : 0;
 }
 
+bool vehicle_sale_pending(uintptr_t) { return world->sale_pending; }
 bool ownership_active(uintptr_t site) { return gameplay_session_token(site) && world->ownership; }
 void track_linked_vehicles(uintptr_t) noexcept {}
 
 int main() {
     verify_scope_and_changes();
+    verify_loadout_cleanup();
+    verify_client_cleanup();
     verify_groups_and_refusals();
     verify_linked_removal();
     verify_tow_cleanup();
-    verify_confirmation();
-    std::puts("Station cleanup verified: owned and unlisted equipment, attached and loose buckets, native groups, and station protection.");
+    verify_confirmation(false);
+    verify_confirmation(true);
+    std::puts("Offline and host F10 cleanup passed for equipment, attachments, station and assigned ore load-out protection.");
 }

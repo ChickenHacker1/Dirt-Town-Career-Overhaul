@@ -22,16 +22,16 @@ namespace fs = std::filesystem;
 namespace editor_ui = framework::gui::editor;
 using framework::LogLevel;
 constexpr char mod_id[] = "paid_vehicles";
-constexpr uint32_t editor_toolbar_call = 0xACA8CF;
-constexpr uint32_t editor_toolbar_rva = 0xAACF50;
-constexpr uint32_t toolbar_insert_call = 0xAAE0B2;
-constexpr uint32_t same_line_rva = 0x17D0140;
-constexpr uint32_t editor_input_call = 0x98C739;
-constexpr uint32_t editor_input_rva = 0x93A1A0;
-constexpr uint32_t editor_button_rva = 0x1303770;
-constexpr uint32_t push_editor_style_rva = 0x12FF8E0;
-constexpr uint32_t pop_editor_style_rva = 0x12FF920;
-constexpr uint32_t editor_imgui_context_rva = 0x21B18E8;
+constexpr uint32_t editor_toolbar_call = 0xB32DDC;
+constexpr uint32_t editor_toolbar_rva = 0xB13D90;
+constexpr uint32_t toolbar_insert_call = 0xB1483D;
+constexpr uint32_t same_line_rva = 0x18493C0;
+constexpr uint32_t editor_input_call = 0x9F33A9;
+constexpr uint32_t editor_input_rva = 0x9A3A90;
+constexpr uint32_t editor_button_rva = 0x137AAF0;
+constexpr uint32_t push_editor_style_rva = 0x1376C50;
+constexpr uint32_t pop_editor_style_rva = 0x1376C90;
+constexpr uint32_t editor_imgui_context_rva = 0x22BA728;
 constexpr char component_heading[] = "Component";
 constexpr char set_heading[] = "Set";
 constexpr char value_heading[] = "Map value";
@@ -573,7 +573,7 @@ bool initialize_pricing_editor(const MLApi& api) {
     static_assert(offsetof(ImGuiContext, FrameCount) == 4);
     if (!native_build::supported(api)) return false;
     constexpr uint8_t button_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53};
-    constexpr uint8_t push_style_prologue[]{0x48,0x83,0xEC,0x28,0xE8,0xA7,0xBD,0x4B,0x00};
+    constexpr uint8_t push_style_prologue[]{0x48,0x83,0xec,0x28,0xe8,0xb7,0xdc,0x4b,0x00};
     constexpr uint8_t pop_style_prologue[]{0x48,0x83,0xEC,0x38,0xC5,0xF8,0x11,0x74,0x24,0x20};
     if (std::memcmp(api.game + editor_button_rva, button_prologue, sizeof button_prologue) ||
         std::memcmp(api.game + push_editor_style_rva, push_style_prologue, sizeof push_style_prologue) ||

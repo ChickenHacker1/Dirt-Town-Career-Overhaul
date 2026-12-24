@@ -6,12 +6,12 @@
 
 namespace {
 namespace panel = framework::gui::new_save;
-constexpr char mod_id[] = "dirt_town_shared_gui";
+constexpr char mod_id[] = "new_save_settings";
 
 // Older modules recognize this as the first host in their alphabetical
 // election and borrow their confirmed drafts from the same runtime.
 constexpr DTNewSaveProvider legacy_bridge{
-    DT_NEW_SAVE_V1, sizeof(DTNewSaveProvider), panel::detail::legacy_bridge_id, "Shared GUI",
+    DT_NEW_SAVE_V1, sizeof(DTNewSaveProvider), panel::detail::legacy_bridge_id, "New Save Settings",
     +[](const wchar_t*) -> void* { return nullptr; },
     +[](void*, const DTNewSaveWidgets*) -> int32_t { return 1; },
     +[](void*) {},
@@ -30,8 +30,8 @@ extern "C" __declspec(dllexport) const DTNewSaveProvider* DTGetNewSaveProvider(u
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
-        if (const auto* api = MLBind(); api && framework::gui::detail::game_is(*api, "25c710534b58")) {
-            if (api->Log) api->Log(mod_id, "Dirt Town Shared GUI 0.1.3");
+        if (const auto* api = MLBind(); api && framework::gui::detail::game_is(*api, "8bc760ee0dcf")) {
+            if (api->Log) api->Log(mod_id, "New Save Settings 0.2.9");
             if (!panel::install(*api, mod_id) && api->Log)
                 api->Log(mod_id, "New Save Settings runtime hooks are unavailable");
         }

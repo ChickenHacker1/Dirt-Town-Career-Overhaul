@@ -1,5 +1,37 @@
 # Cash Control changelog
 
+## Cash Control 0.3.6
+
+Career Overhaul 0.2.142. Release candidate requiring Save Manager 0.1.6.
+
+- Offer global and isolated accounts only. Hide all shared wallet options, even with an older provider present.
+- Reject run accounts without creating a replacement balance. Keep global, guest and isolated wallet behavior.
+
+## Cash Control 0.3.5
+
+Career Overhaul 0.2.140. Isolated test build requiring Save Manager 0.1.4.
+
+- Move isolated and linked balances into Save Manager and import prior save, map, Workshop and linked accounts.
+- Keep global and guest credits native. Protect the host wallet and preserve existing profile classes and legacy import sources.
+- Record managed purchases, sales and contract credits alongside their receipts. Refuse missing managed accounts and unconfirmed payments.
+
+## Cash Control 0.3.4
+
+- Hosts keep their selected wallet and its save record when they host an existing save.
+- Guests use native profile credits. Paid Vehicles 0.4.7 can charge each buyer separately.
+
+## Cash Control 0.3.1–0.3.3
+
+~~~text
+0.3.1: Added optional Linked Saves support so sites in the same run can share one cash account.
+0.3.1: Applied starting cash only when the shared account is first created.
+0.3.1: Kept the current shared balance when reopening an older checkpoint.
+0.3.2: Showed the shared account option when selecting a group in New Save Settings, even on maps without cash settings.
+0.3.2: Kept the global and isolated account options available when starting a separate save.
+0.3.3: Restored wallet loading and saving on Dirt Town 0.2.0, Steam build 27535554.
+0.3.3: Restored Cash Control in New Save Settings and the map editor without changing the controls or wallet format.
+~~~
+
 ## 0.2.10
 
 - Cash Control registers its settings with the independent **Dirt Town Shared GUI** runtime. Install that mod to configure new cash accounts from **New Save Settings**.

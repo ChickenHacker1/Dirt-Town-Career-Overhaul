@@ -27,6 +27,18 @@ static toml::table read(const fs::path& path) {
     return toml::parse(input, path.u8string());
 }
 
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+static toml::table base_prices(const fs::path& path) {
+    if (!path.empty()) return read(path);
+    const auto image = reinterpret_cast<HMODULE>(&__ImageBase);
+    const auto resource = FindResourceW(image, L"PV_PRICES", MAKEINTRESOURCEW(10)); // RT_RCDATA
+    const auto data = resource ? LoadResource(image, resource) : nullptr;
+    const auto bytes = data ? static_cast<const char*>(LockResource(data)) : nullptr;
+    if (!bytes) throw std::runtime_error("Embedded prices.toml unavailable");
+    return toml::parse(std::string_view(bytes, SizeofResource(image, resource)));
+}
+
 static toml::table read_optional(const fs::path& path, std::vector<std::string>& warnings) {
     try {
         if (!path.empty() && fs::is_regular_file(path)) return read(path);
@@ -273,18 +285,34 @@ static toml::node_view<const toml::node> blade_face(const toml::table& item) {
     return {};
 }
 
+static bool mounted_tool(const toml::table& item) {
+    return item["hooks"].is_table() || item["s_pins"].is_table();
+}
+
 static std::string category(const toml::table& item) {
-    if (item.contains("hooks")) return item.contains("bucket") ? "bucket" : "attachment";
+    if (mounted_tool(item)) {
+        if (item["bucket"].is_table()) return "bucket";
+        return item["catch"].is_table() ? "claw" : "attachment";
+    }
+    // Tipping trailers have containers too. Check the towing connection
+    // before applying any of the seated vehicle rules.
+    if (item["tow_eye"].is_table() || item["drawbar"].is_table()) {
+        const auto* jaws = item["jaw"].as_array();
+        return jaws && !jaws->empty() && jaws->front().is_table() ? "crusher" : "trailer";
+    }
+    if (!item.contains("seat")) return {};
     if (item.contains("container")) return "hauler";
     if (item.contains("bracket")) return "loader";
     if (item.contains("deck")) return "carrier";
+    // A quick coupler identifies the host even when its body names are localized.
+    if (item["coupler"].is_table()) return "excavator";
     bool has_boom = false, has_stick = false, has_bucket = false, has_blade = false;
     if (auto bodies = item["body"].as_array()) {
         for (auto& body : *bodies) {
             auto b = toml::node_view{body};
             const auto name = b["name"].value_or(std::string_view{});
-            has_boom |= name == "boom";
-            has_stick |= name == "stick";
+            has_boom |= name == "boom" || name == "fleche" || name == "flèche";
+            has_stick |= name == "stick" || name == "bras";
             has_bucket |= name == "bucket";
             has_blade |= name == "blade" && b["cut"].is_table();
         }
@@ -296,6 +324,8 @@ static std::string category(const toml::table& item) {
 }
 
 static std::string vehicle_category(std::string category, std::string name) {
+    if (category == "crusher") return "trailer";
+    if (category == "claw") return "attachment";
     if (category != "vehicle") return category;
     for (char& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (name.find("excavator") != name.npos) return "excavator";
@@ -506,7 +536,7 @@ static double bucket_size(const toml::table& item) {
     if (!bodies) return 0;
     for (const auto& row : *bodies) {
         const auto body = toml::node_view{row};
-        if (!item["hooks"] && body["name"].value_or(std::string_view{}) != "bucket") continue;
+        if (!mounted_tool(item) && body["name"].value_or(std::string_view{}) != "bucket") continue;
         const auto shapes = body["shape"].as_array();
         if (!shapes) continue;
 
@@ -620,18 +650,24 @@ static fs::path item_file(toml::node_view<const toml::node> row) {
     return file;
 }
 
+static std::string_view starting_tool(const toml::table& vehicle) {
+    const auto mount = vehicle["coupler"].is_table() ? "coupler" : "bracket";
+    return vehicle[mount]["start"].value_or(std::string_view{});
+}
+
 static double fitted_bucket_size(const toml::table& vehicle, const fs::path& folder,
                                  const toml::array& items, double (*measure)(const toml::table&) = bucket_size) {
     const double fixed_bucket = measure(vehicle);
     if (fixed_bucket > 0) return fixed_bucket;
 
-    const auto attached = vehicle["bracket"]["start"].value<std::string_view>();
-    if (!attached || attached->empty()) return 0;
+    const auto attached = starting_tool(vehicle);
+    if (attached.empty() || attached == "none") return 0;
     for (const auto& row : items) {
         const auto entry = toml::node_view{row};
         if (entry["id"].value<std::string_view>() != attached) continue;
         const auto tool = read(folder / item_file(entry));
-        return tool["hooks"] ? measure(tool) : 0;
+        const auto mount = vehicle["coupler"].is_table() ? "s_pins" : "hooks";
+        return tool[mount].is_table() ? measure(tool) : 0;
     }
     return 0;
 }
@@ -758,8 +794,8 @@ static ModPricing read_mod(const fs::path& folder, const toml::table& settings,
         auto id = entry["id"].value_or(std::string{});
         if (id.empty()) throw std::runtime_error("Invalid item entry");
         auto item = read(folder / item_file(entry));
-        if (!item.contains("seat") && !item.contains("hooks")) continue;
         auto kind = category(item);
+        if (kind.empty()) continue;
         std::string external_basis;
         const auto price_key = mod + "/" + id;
         auto fixed_price = exact_price(player_prices["overrides"][mod][id], "Player prices.toml", price_key, warnings);
@@ -777,6 +813,9 @@ static ModPricing read_mod(const fs::path& folder, const toml::table& settings,
         if (!price && kind == "bucket") price = 4500;
         if (!price && kind == "attachment") price = 5000;
         if (!price && kind == "excavator") price = 120000;
+        if (!price && kind == "trailer") price = tipping_trailer_price;
+        if (!price && kind == "crusher") price = wheeled_crusher_price;
+        if (!price && kind == "claw") price = rock_claw_price;
         std::optional<int> reference_price;
         if (kind == "excavator" || kind == "dozer" || kind == "loader") {
             reference_price = settings["vanilla"][kind == "loader" ? "large_loader" : kind].value<int>();
@@ -804,7 +843,7 @@ static std::optional<Quote> price_item(const ItemPricing& definition, const Pric
     const auto& item = definition.item;
     const auto& kind = definition.kind;
     const auto group = vehicle_category(kind, definition.name);
-    const auto default_attachment = item["bracket"]["start"].value_or(std::string{});
+    const std::string default_attachment(starting_tool(item));
     if (const auto price = rules.price(definition.id))
         return Quote{definition.mod, definition.id, definition.name, "map price", group, *price, default_attachment};
     if (rules.honor_external && definition.external_price)
@@ -856,7 +895,7 @@ EquipmentPricing::EquipmentPricing(const std::vector<fs::path>& roots, const fs:
                                    const fs::path& player_price_file) {
     auto definitions = std::make_shared<Definitions>();
     auto& result = *definitions;
-    const auto settings = read(prices);
+    const auto settings = base_prices(prices);
     const auto player_prices = read_optional(player_price_file, result.warnings);
     if (const auto* table = settings["prices"].as_table()) {
         for (auto& [key, value] : *table) {
@@ -902,7 +941,14 @@ EquipmentPricing::EquipmentPricing(const std::vector<fs::path>& roots, const fs:
         earlier_mods.merge(root_mods);
     }
     for (auto& [id, matches] : candidates) {
-        if (matches.size() == 1) result.items.push_back(std::move(matches.front()));
+        // Multiple Workshop subscriptions can publish the same mod and item.
+        // Only collapse copies with identical equipment and pricing inputs.
+        const auto& first = matches.front();
+        const bool identical = std::all_of(matches.begin() + 1, matches.end(), [&](const ItemPricing& other) {
+            return other.item == first.item && other.fitted_size == first.fitted_size &&
+                   other.external_price == first.external_price && other.external_basis == first.external_basis;
+        });
+        if (identical) result.items.push_back(std::move(matches.front()));
         else result.warnings.push_back("Ambiguous definition: " + id.first + "/" + id.second);
     }
     definitions_ = std::move(definitions);

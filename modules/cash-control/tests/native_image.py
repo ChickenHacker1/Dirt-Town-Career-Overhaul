@@ -4,8 +4,8 @@ from pathlib import Path
 import struct
 
 
-BUILD = "25c710534b58"
-SHA256 = "c8569b9d05f75550d7adc4ef868e2826fe792bcf194290c20979ca76e01acf35"
+BUILD = "8bc760ee0dcf"
+SHA256 = "9f02cd8c62056b51927afb3ed1f094f2ffa8d0e5589c74083d604a2231cc906c"
 GAME = Path(r"E:\SteamLibrary\steamapps\common\Dirt Town\dirttown.exe")
 
 

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DT_FRAMEWORK_RELEASE_FEATURES_HPP
+#define DT_FRAMEWORK_RELEASE_FEATURES_HPP
 
 namespace framework::release_features {
 
@@ -6,3 +7,5 @@ namespace framework::release_features {
 inline constexpr bool linked_maps = false;
 
 } // namespace framework::release_features
+
+#endif

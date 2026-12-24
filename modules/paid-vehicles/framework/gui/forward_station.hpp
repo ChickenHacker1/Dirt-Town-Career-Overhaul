@@ -27,6 +27,30 @@ private:
     bool visible_;
 };
 
+// Reserve a trailing action on a Station work order. Leave the native row
+// intact when the available space is too small for two controls.
+inline bool split_action_row(ImVec2 pos, ImVec2& primary_size, Rect& secondary, float scale) {
+    const float gap = 7.f * scale;
+    const float width = (primary_size.x - gap) * .46f;
+    if (width < 54.f * scale || primary_size.y < 14.f * scale) return false;
+    const float right = pos.x + primary_size.x;
+    secondary = {{right - width, pos.y}, {right, pos.y + primary_size.y}};
+    primary_size.x -= width + gap;
+    return true;
+}
+
+// Painted into the thumbnail draw list so the card keeps its native hit area
+// and the badge scrolls and clips with the image.
+inline void thumbnail_badge(ImDrawList& draw, Rect image, ImFont& font, float scale, const char* label) {
+    const float pixels = 12.f * scale;
+    const float width = text_size(font, pixels, label).x + 12.f * scale;
+    const ImVec2 a{image.min.x + 5.f * scale, image.min.y + 5.f * scale};
+    const ImVec2 b{a.x + width, a.y + 19.f * scale};
+    if (b.x > image.max.x || b.y > image.max.y) return;
+    draw.AddRectFilled(a, b, IM_COL32(244, 229, 182, 255), 2.f * scale);
+    draw.AddText(&font, pixels, {a.x + 6.f * scale, a.y + 3.f * scale}, IM_COL32(43, 38, 28, 255), label);
+}
+
 struct Control {
     bool activated, hovered, held, focused;
 };

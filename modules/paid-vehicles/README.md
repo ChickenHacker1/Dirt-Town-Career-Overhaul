@@ -1,42 +1,80 @@
 # Paid Vehicles
 
-Paid Vehicles is a standalone Dirt Town mod that adds equipment purchases and ownership to the Forward Station. Players can buy stock and compatible modded vehicles, attachments, and trailers. Equipment authors can set prices, map creators can tune purchase prices for a site, and code mods can build progression around ownership and vehicle access.
+**Paid Vehicles 0.4.18 requires Save Manager 0.1.13 for gameplay.** This isolated test build adds equipment purchases and ownership to the Forward Station. Players can buy stock and compatible modded vehicles, attachments, and trailers. Equipment authors can set prices, map creators can tune purchase prices for a site, and code mods can build progression around ownership and vehicle access.
 
-## What's new in 0.3.13
+## Save Manager test build
 
-- The **Starting equipment** picker preselects vehicles marked **Owned** on bundled maps, including Valley and Flower Hill.
+The local profile holds ordinary and guest fleets. An isolated fleet belongs to the selected playthrough, including when the player hosts it. Returning to an older managed checkpoint restores terrain, starter placements and price settings. It keeps the latest purchases and sales. Physical machines can therefore differ from current quantities.
+
+**Save once if either your fleet or your wallet is isolated.** Paid purchases and sales for cash unlock after the first successful manual save or autosave. This includes selling a shared vehicle into a new isolated wallet. If saving fails, the vehicle stays yours. Keep the site open and retry. You can still use starters and acquire free equipment. Players using a profile fleet and a profile balance, including guests, can trade immediately.
+
+Keep using the managed copy so you can return to your fleet. Back up the entire profile, including the database, before changing builds.
+
+**If Save Manager reports a fleet failure**, stop playing that site. Payments, purchases and saving are paused. After a revision conflict, close and reopen the site to load the current inventory. If the inventory is missing or damaged, keep a copy of the affected profile and restore a complete matching backup. An ordinary refused purchase or a busy station can be retried without reopening.
+
+## Multiplayer
+
+Host **F10** debug cleanup clears parked client vehicles even when the client's PC is still simulating them. Have everyone step out before running cleanup. If cleanup removes a vehicle while its owner is trying to sell it, the owner keeps the purchase and receives no sale proceeds.
+
+Saving with the Vehicles Shop or ownership turned off now preserves existing starter placement records. When you turn the settings back on, a starter still on site counts as deployed. This update cannot restore records already erased by an earlier save.
+
+If an earlier version reported "Multiple profiles", update the ZIP and restart Dirt Town. Keep all profile folders and saves in place. Open **Forward Station → Shop** to check compatible Workshop equipment. **Vehicles** lists equipment you own.
+
+Each player has a personal **Forward Station > Vehicles** menu. Buy a vehicle in the Shop to put it in your inventory. Entering a vehicle lets you drive it without acquiring it, including in single-player.
+
+- **Hosting** keeps your existing fleet and account choices. An isolated save keeps its own fleet. Map starters belong to the host.
+- **Joining** uses your own Dirt Town profile and credits, like an attachment purchase. Your purchases stay with your profile when you reconnect. The host's starter equipment and save inventory stay with the host.
+- **On Site** shows the native owner for each machine. You can borrow a vehicle. Only the owner may despawn or sell it, even if two players own the same model or the owner disconnects.
+- **Ore load-out equipment** belongs to the site. The assigned Track Feeder, Hooklift trucks and Tipper bodies stay out of your personal deployment count. You can buy and sell personal copies independently.
+- **Selling online** from the Shop or Vehicles tab sells a spare first. If your only copy is on site, confirming the sale requests its return. If you have several copies and all are deployed, choose the exact vehicle in **On Site** and sell it there. The Forward Station must confirm the return of that vehicle before you receive payment. You keep your attachment purchases. If the sale times out, check your depot before retrying. Return deployed attachments and trailers before selling them.
+
+Use the same game build, compatible loader, Paid Vehicles version and equipment mods on every PC. Leave vehicle ownership and the Shop enabled. Each copy enforces its own purchases. The host checks who can send a machine back. Back up your save and profile before testing. Two-player Steam testing is still pending.
 
 [Changelog and play-test checklist](CHANGELOG.md)
 
 ## Install and play
 
-Paid Vehicles 0.3.13 supports Windows x64, Dirt Town 0.2.0 public Steam build 27366926 (`25c710534b58`), and Dirt Town Mod Loader 4.0.1. Install the loader's player ZIP before installing Paid Vehicles. [Dirt Town Mod Loader 4.0.1](https://github.com/veilednet/DirtTownModLoader/releases/tag/v4.0.1)
+Use Windows x64, Dirt Town 0.2.0 Steam build 27535554 (8bc760ee0dcf) and Mod Loader 4.1.1 or later. This test build uses the 4.1.2 SDK.
 
-1. Close Dirt Town and place `Paid-Vehicles-0.3.13.zip` in the `mods` folder beside `dirttown.exe`. Leave the ZIP intact.
-2. When updating, move the older Paid Vehicles ZIP or unpacked folder out of `mods` so the loader sees one copy.
-3. Launch a single-player site. Open **Forward Station → Shop**, choose a vehicle, attachment, or trailer, and confirm the purchase.
+1. Close Dirt Town. In a separate test installation with a disposable profile, place **Paid-Vehicles-0.4.18.zip** and **Save-Manager-0.1.13.zip** in the clean mods folder. Add **Dynamic-Missions-0.1.77.zip** for single-player vehicle deliveries. Cash Control 0.3.6 and Land Ownership 0.1.41 are also supported. Leave out New Save Settings, Linked Saves and older versions. Restart with hot reload off.
+2. Check **Esc → Save Manager → Save providers** for Paid Vehicles. See the [migration and recovery guide](../save-manager/MIGRATION.md) before loading an old save.
+3. Continue a site, host a save or join a game. Open **Forward Station → Shop**, choose a vehicle, attachment, or trailer, and confirm the purchase.
 
 ## Start a new save
 
-Install **Dirt Town Shared GUI** 0.1.3 from the same release alongside Paid Vehicles, then choose **New** in the Site Register. **New Save Settings** starts from the map's Paid Vehicles settings and fills in missing price weights using your configured pricing mode. You can adjust a map that ships without a Paid Vehicles configuration too.
+Choose **New** or **Host New** in the Site Register. The Paid Vehicles section in **Save Manager** starts from the map's Paid Vehicles settings and fills in missing price weights using your configured pricing mode. You can adjust a map that ships without a Paid Vehicles configuration too. **Host New Save** applies the choices to the host. Guests keep their own inventories and do not receive host price overrides.
 
-[Shared GUI source and build instructions](shared-gui/README.md)
+[Save Manager source and build instructions](../save-manager/README.md)
 
 - **Isolate this save's fleet** gives this save its own vehicles, attachments, and trailers. Leave it off to use the profile fleet.
-- **Allow entry to vehicles that start on the map** lets you claim an unowned vehicle already spawned when the map starts by taking the driver's seat. Turn it off to require ownership or temporary access.
+- **Allow entry to vehicles that start on the map** allows driving placed vehicles in single-player. Turn it off to require ownership or temporary access. Multiplayer uses Dirt Town's shared driving rules.
 - **Starting equipment** lets you choose vehicles, attachments, and trailers to own for free. Vanilla vehicles appear first, followed by modded vehicles, attachments, and trailers. A map starter's fitted attachment follows the vehicle's selection by default, and you can choose it separately. Use the Forward Station to dispatch added equipment. Equipment you already own in the shared fleet carries over.
 - **Overall price multiplier** scales calculated Shop prices. **0** makes them free. Use **Detailed price weights** to adjust individual equipment specs and see current Shop prices as you edit. Exact item prices bypass the weights.
 - **Resale percentage** sets how much of the current Shop price you receive when you sell equipment. Enter a whole percentage from **0 to 100**. The starting value comes from the map and defaults to **75%**.
 
 Choose **Start New Save** to confirm. Continuing the save restores its choices. Saves made before 0.3.4 use the map's settings.
 
-Purchases use the in-game balance and unlock one unit per model for dispatch. Ordinary sites share equipment ownership through the player profile. Sites with **Map-only ownership** enabled store their fleet in the terrain save. If the Forward Station selects an unowned attachment, it dispatches the owned vehicle without it. Buy the attachment separately to have it fitted. On an unrestricted map, taking the driver's seat of a placed vehicle with a recognized model ID adds it to your fleet for free. The game continues to handle Materials purchases.
+## Buy and deploy vehicles
+
+In **Forward Station > Vehicles**, the badge at the top left of each thumbnail counts every copy you own, including copies already on site. For example, **Owned 3** with **1** beside the vehicle name means you have two copies at the depot. An empty box means none of yours are deployed.
+
+Choose **Buy another** on an owned vehicle's Shop quote to add a copy. You can own up to 20 copies per vehicle model. The site limit still applies. The quote shows how many you own and how many are on this site. When all copies are deployed, return one or buy another before spawning again. Respawning an existing machine uses its current slot. Attachments and trailers keep their existing ownership rules.
+
+On a shared profile, a recorded zero quantity prevents the next map from granting the same starter again. The machine can still appear on the map as site owned.
+
+Each model owned in an earlier version starts with one copy. If you already deployed extra copies, return the surplus or buy enough copies to cover it before selling or spawning more. The update leaves the machines in place. Previously recorded placements are preserved. Driving another copy does not add it to your fleet.
+
+Purchases use the in-game balance. Ordinary sites share equipment ownership through the player profile. Sites with **Map-only ownership** enabled use a separate fleet for that playthrough. If the Forward Station selects an unowned attachment, it dispatches the owned vehicle without it. Buy the attachment separately to have it fitted. A purchased copy and a borrowed copy of the same model have separate owners. Temporary mission access remains separate. The game continues to handle Materials purchases.
 
 To carry forward purchases from an older regular-site save, open that save once and save or leave the site normally. Sales already recorded in the shared fleet still take precedence.
 
-Purchases and sales use Dirt Town's native profile balance by default. With Cash Control installed, a site with Cash Control enabled uses its own wallet.
+Purchases and sales use the active Cash Control wallet or the native balance. Save Manager journals the inventory revision and trade amount together. Restore a matching backup if a trade cannot be verified after a crash.
 
-Select an owned vehicle, attachment, or trailer at the Forward Station or in the Shop and choose its **Sell** action. Sales pay the configured share of the current Shop price. Existing saves without their own resale percentage use the map's rate, with **75%** as the fallback. Vehicle sales despawn deployed copies without a return fee. Return all deployed copies of an attachment or trailer to the depot before selling it.
+### Single-player sales
+
+Select an owned vehicle, attachment, or trailer at the Forward Station or in the Shop and choose its **Sell** action. Sales pay the configured share of the current Shop price. Existing saves without their own resale percentage use the map's rate, with **75%** as the fallback. The **Vehicles** tab and the Shop both sell a depot copy first. Selling a depot copy leaves deployed vehicles and their fitted attachments in place. If all copies are deployed and there are several, select the exact vehicle in **On Site**. Selling a deployed vehicle removes that copy and its fitted, owned attachments without a return fee. The confirmation shows the combined payout. Detach a tool first if you want to keep it.
+
+You can sell an attachment directly without returning it to the Forward Station. The sale removes your parked and fitted copies of that attachment model and leaves the vehicles in place. Each model has one attachment purchase, so it pays out once. When you sell a vehicle, matching tools on other vehicles stay fitted but have no further resale value until you buy the model again. Trailers still require a return before sale.
 
 Dirt Town loads Workshop equipment directly. The Shop prices the compatible equipment the game exposes in its station catalog. Generated prices are provisional. A fresh save with little or no money may need a starting equipment grant, mission payouts, or custom pricing to get going.
 
@@ -67,7 +105,7 @@ Map prices apply in all three player pricing modes and bypass price weights. The
 
 ## For code mod developers
 
-Include [`paid_vehicles_api.h`](package/paid_vehicles/paid_vehicles_api.h) and resolve the versioned exports from the loaded Paid Vehicles DLL. Make calls from a main-thread `ML_FRAME` or `ML_TICK` callback with its current `site` value. Check the API version and table size before reading optional entries. If Paid Vehicles is an optional integration, handle a missing DLL or export and an unavailable result when there is no active single-player economy.
+Include [`paid_vehicles_api.h`](package/paid_vehicles/paid_vehicles_api.h) and resolve the versioned exports from the loaded Paid Vehicles DLL. Make calls from a main-thread `ML_FRAME` or `ML_TICK` callback with its current `site` value. Check the API version and table size before reading optional entries. If Paid Vehicles is an optional integration, handle a missing DLL or export and an unavailable result when the local profile is unavailable. The access and placed-vehicle APIs remain single-player only.
 
 | Export | What you can do |
 | --- | --- |
@@ -95,12 +133,12 @@ To adjust calculated prices across equipment, edit `mod_configs/paid_vehicles/tu
 
 ## Debugging and support
 
-- **Clear a test site.** Set `spawner = true` in `mod_configs/mod_loader.ini` if the Spawner is disabled. In a single-player site, press **F10** and use **Paid Vehicles: Debug despawn all equipment**. The confirmation includes owned equipment. The Forward Station stays on the site, and a later terrain save can persist the removals. [Debug cleanup details](package/paid_vehicles/DEBUG-CLEANUP.md)
+- **Clear a test site.** On foot in single-player or as the multiplayer host, press **F10** and choose **Paid Vehicles: Debug despawn all equipment**. This clears equipment belonging to all players. The Forward Station and the site's ore load-out equipment stay in place. A later save can persist the removals. This requires a loader with Spawner support. If disabled, set `spawner = true` in `mod_configs/mod_loader.ini`. The local compatibility loader lacks F10 support. [Debug cleanup details](package/paid_vehicles/DEBUG-CLEANUP.md)
 - **Report a problem.** Include your game build, Mod Loader version, Paid Vehicles version, and steps to reproduce it. Attach the relevant session log from `mods/logs/paid_vehicles/`. Paid Vehicles also writes to `mods/modloader.log`.
 
 ## Build from source
 
-Use an x64 Visual Studio Developer Command Prompt and the Mod Loader 4.0.1 SDK. Run `build.cmd` with the path to the SDK folder that contains `modloader.h`. The [shared GUI headers](framework/gui) and [Dear ImGui sources](vendor/imgui) are part of this checkout and compile into the DLL. The build writes the DLL to `package/paid_vehicles/` and the pricing CLI to `build/`. [Mod Loader SDK](https://github.com/veilednet/DirtTownModLoader/blob/v4.0.1/docs/CODE_MODS.md)
+Use an x64 Visual Studio Developer Command Prompt and the Mod Loader 4.0.6 SDK. Run `build.cmd` with the path to the SDK folder that contains `modloader.h`. The [shared GUI headers](framework/gui) and [Dear ImGui sources](vendor/imgui) are part of this checkout and compile into the DLL. The build writes the DLL to `package/paid_vehicles/` and the pricing CLI to `build/`. [Mod Loader SDK](https://github.com/veilednet/DirtTownModLoader/blob/v4.0.6/docs/CODE_MODS.md)
 
 ```bat
 build.cmd "C:\path\to\mod-loader\sdk"

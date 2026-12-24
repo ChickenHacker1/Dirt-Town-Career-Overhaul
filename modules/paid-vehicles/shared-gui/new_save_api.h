@@ -12,7 +12,11 @@ enum {
     DT_NEW_SAVE_V1 = 1,
     DT_NEW_SAVE_RUNTIME_V1 = 1,
     DT_NEW_SAVE_TEXT_DISABLED = 1,
-    DT_NEW_SAVE_TEXT_NUMBER = 2
+    DT_NEW_SAVE_TEXT_NUMBER = 2,
+    DT_NEW_SAVE_NAME_IDLE = 0,
+    DT_NEW_SAVE_NAME_OPEN = 1,
+    DT_NEW_SAVE_NAME_CONFIRMED = 2,
+    DT_NEW_SAVE_NAME_CANCELED = 3
 };
 
 typedef struct DTNewSaveWidgets {
@@ -34,6 +38,10 @@ typedef struct DTNewSaveWidgets {
     void (*next_settings_pane)(void);
     void (*separator)(void);
     void (*label_value)(const char* label, const char* value);
+    int32_t (*action_button)(const char* label, int32_t enabled);
+    // Opens a name prompt. Read draft only on DT_NEW_SAVE_NAME_CONFIRMED.
+    int32_t (*name_dialog)(const char* button, const char* title, const char* field,
+                           const char* confirm, char* draft, size_t capacity);
 } DTNewSaveWidgets;
 
 typedef struct DTNewSaveProvider {
@@ -61,6 +69,8 @@ typedef struct DTNewSaveRuntime {
     int32_t (*register_section)(const DTNewSaveProvider* provider, int32_t priority);
     // The draft is borrowed during the approved site's native launch.
     void* (*launch_draft)(const char* module_id);
+    // Borrow another section's draft only while the settings panel is drawing.
+    const void* (*settings_draft)(const char* module_id);
 } DTNewSaveRuntime;
 
 typedef const DTNewSaveRuntime* (*DTGetNewSaveRuntimeFn)(uint32_t version);

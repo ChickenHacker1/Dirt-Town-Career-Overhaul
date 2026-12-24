@@ -2,6 +2,9 @@
 #include "shop_catalog.hpp"
 
 struct MLApi;
+struct SaleQuote;
+
+bool submit_sale_return(uintptr_t site, const EquipmentOffer& offer, const SaleQuote& quote);
 
 void initialize_station_preview(const MLApi& api, bool ownership_save_ready);
 bool station_hides_placed_vehicle(uintptr_t site, std::string_view id);

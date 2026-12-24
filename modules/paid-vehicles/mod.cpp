@@ -107,7 +107,75 @@ static void initialize_global_pricing() noexcept {
     }
 }
 
-static PricingPaths pricing_paths(const fs::path& filename) {
+static fs::path workshop_root(const fs::path& game_dir, HMODULE steam) {
+    const auto content = [](const fs::path& install) {
+        return install.parent_path().parent_path() / "workshop/content/5275590";
+    };
+    // Steam still loads subscribed equipment when the running executable is a
+    // separate copy. Ask the game's existing Steam session for its library.
+    if (steam) {
+        using Apps = void* (*)();
+        using InstallDir = uint32_t (*)(void*, uint32_t, char*, uint32_t);
+        const auto apps = reinterpret_cast<Apps>(GetProcAddress(steam, "SteamAPI_SteamApps_v008"));
+        const auto install_dir = reinterpret_cast<InstallDir>(
+            GetProcAddress(steam, "SteamAPI_ISteamApps_GetAppInstallDir"));
+        if (auto* client = apps && install_dir ? apps() : nullptr) {
+            char folder[32768]{};
+            const auto size = install_dir(client, 5275590, folder, sizeof folder);
+            if (size && size < sizeof folder) {
+                auto install = fs::u8path(folder);
+                if (!install.has_filename()) install = install.parent_path();
+                std::error_code error;
+                if (install.is_absolute() && fs::is_directory(content(install), error))
+                    return content(install);
+            }
+        }
+    }
+    return content(game_dir);
+}
+
+static fs::path pricing_profile(const fs::path& profiles, const fs::path& map, HMODULE steam) {
+    if (!map.empty()) return map.parent_path().parent_path().parent_path();
+    if (profiles.empty()) return {};
+    // Stock sites and the main menu have no profile in their filename. Dirt Town
+    // names the profile after the low 32 bits of the current user's Steam ID.
+    if (steam) {
+        using User = void* (*)();
+        using SteamId = uint64_t (*)(void*);
+        const auto user = reinterpret_cast<User>(GetProcAddress(steam, "SteamAPI_SteamUser_v023"));
+        const auto id = reinterpret_cast<SteamId>(GetProcAddress(steam, "SteamAPI_ISteamUser_GetSteamID"));
+        if (auto* client = user && id ? user() : nullptr) {
+            if (const auto account = static_cast<uint32_t>(id(client)))
+                return profiles / std::to_wstring(account);
+        }
+    }
+    // Without an identity, keep single-profile support but never mix accounts.
+    fs::path only;
+    std::error_code ec;
+    for (fs::directory_iterator it(profiles, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) {
+            if (ec) return {};
+            continue;
+        }
+        const auto& path = it->path();
+        std::error_code check;
+        if (!fs::is_directory(path / "mods", check) && !fs::is_directory(path / "workshop-mods", check)) continue;
+        if (!only.empty()) return {};
+        only = path;
+    }
+    return ec ? fs::path{} : only;
+}
+
+static fs::path packaged_prices(const fs::path& game_dir, const fs::path& dll) {
+    // Hot reload copies just the DLL. An empty path selects its embedded list
+    // instead of reading a different mod's prices.toml from the shared cache.
+    const auto hot = (game_dir / "mods" / ".cache" / "hot").lexically_normal();
+    const auto folder = dll.parent_path().lexically_normal();
+    if (_wcsicmp(folder.c_str(), hot.c_str()) == 0) return {};
+    return folder / "prices.toml";
+}
+
+static PricingPaths pricing_paths(const fs::path& filename, HMODULE steam = GetModuleHandleW(L"steam_api64.dll")) {
     wchar_t file[32768];
     DWORD n = GetModuleFileNameW(module, file, 32768);
     if (!n || n >= 32768) throw std::runtime_error("Cannot locate prices.toml");
@@ -115,18 +183,16 @@ static PricingPaths pricing_paths(const fs::path& filename) {
     const auto config = pricing_config_directory(game_dir);
     const auto profiles = pricing_site::local_root();
     const auto map = pricing_site::local_map(filename, profiles);
-    PricingPaths paths{fs::path(file).parent_path() / "prices.toml", config / "prices.toml",
+    PricingPaths paths{packaged_prices(game_dir, file), config / "prices.toml",
                        config / "tuning.toml", pricing_site::site_pricing_path(filename), {}};
-    if (!map.empty()) {
-        const auto mods = map.parent_path().parent_path().parent_path() / "mods";
-        if (fs::is_directory(mods)) paths.roots.push_back(mods);
-    } else if (!profiles.empty() && fs::is_directory(profiles)) {
-        for (const auto& profile : fs::directory_iterator(profiles))
-            if (fs::is_directory(profile.path() / "mods")) paths.roots.push_back(profile.path() / "mods");
+    const auto profile = pricing_profile(profiles, map, steam);
+    if (!profile.empty()) {
+        for (const auto* folder : {"mods", "workshop-mods"}) {
+            std::error_code ec;
+            if (fs::is_directory(profile / folder, ec)) paths.roots.push_back(profile / folder);
+        }
     }
-    if (paths.roots.size() > 1)
-        throw std::runtime_error("Multiple profiles: use the preview CLI with the intended mods folder");
-    paths.roots.push_back(game_dir.parent_path().parent_path() / "workshop/content/5275590");
+    paths.roots.push_back(workshop_root(game_dir, steam));
     return paths;
 }
 
@@ -227,7 +293,10 @@ static bool native_price_key(const char* setting, const char* default_key) {
 }
 
 static void frame(uintptr_t site) {
-    if (site) observe_vehicle_entry_site(site);
+    if (site) {
+        observe_vehicle_entry_site(site);
+        poll_vehicle_sale(site, *api);
+    }
     track_vehicle_cleanup_frame(*api, site);
     if (!site) {
         leave_site();
@@ -260,7 +329,10 @@ static void frame(uintptr_t site) {
 }
 
 static void native_price_frame(uintptr_t site) {
-    if (site) observe_vehicle_entry_site(site);
+    if (site) {
+        observe_vehicle_entry_site(site);
+        poll_vehicle_sale(site, *api);
+    }
     if (!site) {
         leave_site();
         return;
@@ -300,18 +372,19 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
         module = instance;
         api = MLBind();
         if (api && native_build::supported(*api)) {
-            framework::start_session_log(*api, mod, "0.3.13");
+            framework::start_session_log(*api, mod, "0.4.18");
             initialize_global_pricing();
             if constexpr (framework::release_features::linked_maps) {
                 if (!framework::site_register::initialize(*api, mod, &register_groups, [] { return true; }))
                     framework::log(LogLevel::error, "startup", "Paid Vehicles Site Register markers are unavailable");
             }
             const bool subscribed = api->engine ? framework::gui::subscribe_frame(*api, mod, frame) :
-                api->HookCall(mod, 0x9121F6, 0xCE8D00, reinterpret_cast<void*>(&draw_with_price_catalog),
+                api->HookCall(mod, 0x974646, 0xD486E0, reinterpret_cast<void*>(&draw_with_price_catalog),
                               &original_hud) != 0;
             if (!subscribed)
                 framework::log(LogLevel::error, "startup", "Price catalog frame event unavailable");
             const bool save_ready = initialize_ownership(*api);
+            set_sale_polling(api->engine && subscribed);
             initialize_station_preview(*api, save_ready);
             if (vehicle_save_settings_available()) configure_vehicle_new_save(*api, global_tuning_path, &load_editor_pricing);
             if constexpr (framework::release_features::linked_maps) {

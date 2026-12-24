@@ -27,6 +27,14 @@ typedef struct DTNewSaveWidgets {
     // end_settings() only when begin_settings() returns nonzero.
     int32_t (*begin_settings)(const char* button, const char* title);
     void (*end_settings)(void);
+    // Open a detail window with two independent scroll panes. Draw the
+    // first pane, call next_settings_pane(), then draw the second pane.
+    // Finish with end_settings() when begin_split_settings() returns nonzero.
+    int32_t (*begin_split_settings)(const char* button, const char* title);
+    void (*next_settings_pane)(void);
+    void (*separator)(void);
+    void (*label_value)(const char* label, const char* value);
+    int32_t (*action_button)(const char* label, int32_t enabled);
 } DTNewSaveWidgets;
 
 typedef struct DTNewSaveProvider {
@@ -54,6 +62,8 @@ typedef struct DTNewSaveRuntime {
     int32_t (*register_section)(const DTNewSaveProvider* provider, int32_t priority);
     // The draft is borrowed during the approved site's native launch.
     void* (*launch_draft)(const char* module_id);
+    // Borrow another section's draft only while the settings panel is drawing.
+    const void* (*settings_draft)(const char* module_id);
 } DTNewSaveRuntime;
 
 typedef const DTNewSaveRuntime* (*DTGetNewSaveRuntimeFn)(uint32_t version);

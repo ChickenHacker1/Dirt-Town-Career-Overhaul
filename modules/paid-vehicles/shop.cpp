@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <utility>
@@ -67,6 +68,10 @@ struct ShopFrame {
     bool has_paper, has_footer, has_attachments_tab;
     const NativeSelection* station_selection;
     bool has_sale_action, sale_confirmed;
+    uint32_t selected_slot = UINT32_MAX;
+    bool site_vehicle = false;
+    bool no_spare = false;
+    char spawn_model[framework::station_item_id_limit + 1]{};
 };
 
 using NativeText = void (*)(void*, int, uint64_t, const char*, float, ImU32);
@@ -79,7 +84,6 @@ using NativeCardCategory = uint8_t (*)(const char*, size_t);
 using NativeCompare = int (*)(const char*, const char*, size_t);
 using NativeTranslate = const char* (*)(const char*);
 using NativeMeasure = uint64_t (*)(int, const char*, float);
-using NativeSelectionCopy = void (*)(NativeSelection*, const char*);
 using NativeStationAction = bool (*)(const char*, const char*, int, int, uint64_t, uint64_t,
                                     int, uintptr_t, int, uint16_t, const char*);
 using NativeStationSlot = int32_t (*)(uintptr_t, uint32_t, const NativeSelection*);
@@ -96,8 +100,13 @@ void* original_tab;
 void* original_card_category;
 void* original_offer_match;
 void* original_translate_tab;
-void* original_selection_copy;
+void* original_details;
+void* original_return_help;
+void* original_away_help;
 void* original_despawn_button;
+void* original_count;
+void* original_spawn_button;
+void* original_card_images[2]{};
 NativeStationSlot station_slot;
 std::atomic<bool> ready{false};
 ShopFrame frame{};
@@ -107,7 +116,7 @@ EquipmentKind displayed;
 size_t active_category;
 std::string selected;
 bool confirming_purchase;
-bool confirming_sale;
+std::optional<SaleQuote> confirming_sale;
 bool reset_scroll;
 const char* purchase_message;
 std::vector<EquipmentOffer> offers;
@@ -116,9 +125,13 @@ uint64_t displayed_revision;
 struct StationSale {
     uintptr_t site, board;
     EquipmentOffer offer;
+    SaleQuote quote;
+    std::string description;
+    uint32_t slot;
     int frame_number;
 };
 std::optional<StationSale> station_sale;
+const char* station_sale_error = nullptr;
 
 ImVec2 unpack(uint64_t packed) {
     ImVec2 point;
@@ -174,16 +187,72 @@ const char* translate_tab(const char* text) {
     return reinterpret_cast<NativeTranslate>(original_translate_tab)(text);
 }
 
-constexpr uintptr_t shop_open_offset = 0x80;
-constexpr uintptr_t native_category_offset = 0x81;
+constexpr uintptr_t shop_open_offset = 0x88;
+constexpr uintptr_t native_category_offset = 0x89;
 
 bool native_shop_open() {
     return frame.board && *reinterpret_cast<const uint8_t*>(frame.board + shop_open_offset);
 }
 
-void copy_station_selection(NativeSelection* selection, const char* key) {
-    reinterpret_cast<NativeSelectionCopy>(original_selection_copy)(selection, key);
-    if (frame.board) frame.station_selection = selection;
+// This is the same per-model count used by the Vehicles work order. Leave
+// the number alone and disable only its new-copy action when fully deployed.
+struct CountKey {
+    size_t length;
+    const char* name;
+};
+
+int count_for_spawn(uintptr_t rows, const CountKey* key) {
+    int count = reinterpret_cast<decltype(&count_for_spawn)>(original_count)(rows, key);
+    frame.no_spare = false;
+    frame.spawn_model[0] = '\0';
+    if (key && key->name && key->length <= framework::station_item_id_limit && ownership_active(frame.site)) {
+        const std::string_view id(key->name, key->length);
+        if (station_equipment_kind(id) == EquipmentKind::vehicle) {
+            const auto units = owned_units(frame.site, id);
+            if (multiplayer_station(frame.site) || id == "hooklift") {
+                const auto local = deployed_units(frame.site, id);
+                if (local) count = static_cast<int>(*local);
+                else frame.no_spare = true;
+            }
+            frame.no_spare = frame.no_spare || count >= static_cast<int>(units);
+            // The work order's key is borrowed only for this count call.
+            if (units) {
+                std::memcpy(frame.spawn_model, id.data(), id.size());
+                frame.spawn_model[id.size()] = '\0';
+            }
+        }
+    }
+    return count;
+}
+
+// The stock On Site captions already include the owner's name. Replace
+// only the two hints which promise that another player can send it back.
+uintptr_t station_return_help(uintptr_t out, const char* text, int seconds) {
+    if (multiplayer_station(frame.site)) text = "You can share vehicles. Only their owners can despawn or sell them.";
+    return reinterpret_cast<decltype(&station_return_help)>(original_return_help)(out, text, seconds);
+}
+
+uintptr_t station_away_help(uintptr_t out, const char* text, const char* player, size_t length) {
+    if (multiplayer_station(frame.site)) text = "{0} is away. Only the owner can send this machine back.";
+    return reinterpret_cast<decltype(&station_away_help)>(original_away_help)(out, text, player, length);
+}
+
+// The Station passes the selected row to a separate details draw now.
+// Its key is a borrowed string view, valid only during that call.
+void station_details(uintptr_t ui, uintptr_t draw, uintptr_t site, uintptr_t board, uintptr_t row,
+                     uintptr_t bounds, int mode, uintptr_t a, uintptr_t b, uintptr_t c) {
+    const auto previous = frame.station_selection;
+    const auto previous_slot = frame.selected_slot;
+    const auto previous_owner = frame.site_vehicle;
+    if (frame.board == board && row) {
+        frame.station_selection = reinterpret_cast<const NativeSelection*>(row + 8);
+        frame.selected_slot = *reinterpret_cast<const uint32_t*>(row);
+        frame.site_vehicle = *reinterpret_cast<const uint8_t*>(row + 0x28) != 0;
+    }
+    reinterpret_cast<decltype(&station_details)>(original_details)(ui, draw, site, board, row, bounds, mode, a, b, c);
+    frame.station_selection = previous;
+    frame.selected_slot = previous_slot;
+    frame.site_vehicle = previous_owner;
 }
 
 std::string_view selected_station_equipment() {
@@ -192,7 +261,8 @@ std::string_view selected_station_equipment() {
     const std::string_view id(key->data, key->size);
     if (station_equipment_kind(id) != EquipmentKind::none) return id;
     if (!station_slot) return {};
-    const auto slot = station_slot(frame.site, native_machines::local_player(frame.site), key);
+    const NativeSelection lookup{key->data, key->size, {}};
+    const auto slot = station_slot(frame.site, native_machines::local_player(frame.site), &lookup);
     if (slot < 0 || !native_machines::roster(frame.site).at(slot)) return {};
     const auto model = deployed_equipment_model(frame.site, static_cast<size_t>(slot));
     return station_equipment_kind(model) != EquipmentKind::none ? model : std::string_view{};
@@ -228,7 +298,7 @@ int native_offer_match(const char* offer, const char* selection, size_t length) 
 void select_offer(std::string_view id) {
     selected = id;
     confirming_purchase = false;
-    confirming_sale = false;
+    confirming_sale.reset();
     purchase_message = nullptr;
 }
 
@@ -236,23 +306,33 @@ bool shop_offer_visible(const EquipmentOffer& offer) {
     return offer.dispatchable || owns_vehicle(frame.site, offer.id);
 }
 
-bool price_still_current(const EquipmentOffer& item) {
+std::vector<EquipmentOffer> latest_offers() {
     StationCatalog station{};
     read_station(&station);
-    const auto latest = shop_offers(station, stock_rows, refresh_price_catalog(frame.site), &station_equipment_dispatchable);
+    return shop_offers(station, stock_rows, refresh_price_catalog(frame.site), &station_equipment_dispatchable);
+}
+
+bool price_still_current(const EquipmentOffer& item, const std::vector<EquipmentOffer>& latest) {
     return std::any_of(latest.begin(), latest.end(), [&](const EquipmentOffer& offer) {
         return offer.id == item.id && offer.kind == item.kind && offer.price == item.price &&
                offer.dispatchable == item.dispatchable;
     });
 }
 
+constexpr auto checkpoint_notice = "Save once before trading with an isolated fleet or wallet.";
+
 const char* sale_block_reason(EquipmentSaleResult status) {
     switch (status) {
     case EquipmentSaleResult::ready:
     case EquipmentSaleResult::sold: return nullptr;
     case EquipmentSaleResult::despawn_blocked: return "The Forward Station cannot despawn this vehicle right now.";
+    case EquipmentSaleResult::changed: return "Equipment or price changed. Review the new quote.";
+    case EquipmentSaleResult::tool_blocked: return "The attachment cannot be released safely right now.";
     case EquipmentSaleResult::return_required: return "Return this equipment to the depot before selling it.";
+    case EquipmentSaleResult::select_copy: return "Choose the vehicle to sell in On Site.";
+    case EquipmentSaleResult::excess: return "Return or buy the extra copies before selling.";
     case EquipmentSaleResult::station_busy: return "Wait for the Forward Station operation to finish.";
+    case EquipmentSaleResult::checkpoint_required: return checkpoint_notice;
     case EquipmentSaleResult::unowned: return "You no longer own this item.";
     case EquipmentSaleResult::unavailable: return "Sale unavailable.";
     }
@@ -267,17 +347,40 @@ const char* sell_caption(EquipmentKind kind) {
     }
 }
 
-std::string resale_price(int price, int percentage) {
-    const auto cents = vehicle_sale_cents(price, percentage);
-    return format_shop_price(static_cast<int>(cents / 100), static_cast<int>(cents % 100));
+std::string resale_total(int64_t cents) {
+    return format_shop_price(cents / 100, static_cast<int>(cents % 100));
 }
 
-void complete_sale(const EquipmentOffer& item) {
-    if (!price_still_current(item)) {
+std::string sale_description(const EquipmentOffer& item, const SaleQuote& quote,
+                             const std::vector<EquipmentOffer>& catalog) {
+    if (item.kind == EquipmentKind::attachment && !quote.tools.empty())
+        return quote.tools.size() == 1 ? "Removes the attachment. You keep the vehicle." :
+            "Removes all " + std::to_string(quote.tools.size()) + " of your deployed copies for one payout.";
+    if (item.kind != EquipmentKind::vehicle) return "Selling removes this item from your fleet.";
+    if (quote.network_return) return "Selling automatically despawns this vehicle. You keep your attachments.";
+    if (quote.tools.empty()) return quote.vehicle ? "Sell this vehicle." : "Sell one spare vehicle.";
+    std::string description = "Includes ";
+    for (const auto& tool : quote.tools) {
+        if (&tool != &quote.tools.front()) description += " and ";
+        const auto match = std::find_if(catalog.begin(), catalog.end(),
+            [&](const auto& row) { return row.id == tool.id; });
+        description += match == catalog.end() ? tool.id : match->name;
+    }
+    return description;
+}
+
+void complete_sale(const EquipmentOffer& item, const SaleQuote& quote, uint32_t slot = UINT32_MAX) {
+    const auto latest = latest_offers();
+    if (!price_still_current(item, latest)) {
         loader->Toast("Quote updated. Review the current resale value.");
         return;
     }
-    const auto result = sale_block_reason(sell_equipment(frame.site, item.id, item.price));
+    if (quote.network_return) {
+        if (!submit_sale_return(frame.site, item, quote))
+            loader->Toast("Equipment or price changed. Review the sale again.");
+        return;
+    }
+    const auto result = sale_block_reason(sell_equipment(frame.site, item.id, item.price, slot, latest, &quote));
     loader->Toast(result ? result : "Sale complete.");
     if (!result && !item.dispatchable && selected == item.id) select_offer({});
 }
@@ -287,17 +390,35 @@ float station_scale(const MLImGui& gui) {
         std::clamp(ImGui::GetIO().DisplaySize.y / 1080.0f, 0.6f, 4.0f);
 }
 
-void draw_station_sale(std::string_view id, EquipmentKind kind, Rect bounds, ImFont& font, float scale) {
+// Both native card loops draw a thumbnail immediately before the deployment
+// counter. Keep that counter intact and annotate only owned vehicle images.
+template<int Index>
+void station_card_image(uintptr_t ui, ImDrawList* draw, const char* id, uint64_t a, uint64_t b,
+                        float rounding, int corners) {
+    reinterpret_cast<NativeThumbnail>(original_card_images[Index])(ui, draw, id, a, b, rounding, corners);
+    if (!frame.board || native_shop_open() || !draw || !id || !ownership_active(frame.site)) return;
+    const auto units = owned_units(frame.site, id);
+    if (!units || station_equipment_kind(id) != EquipmentKind::vehicle) return;
+    const auto gui = framework::gui::capture(*loader);
+    const framework::gui::FrameScope gui_frame(gui);
+    if (!gui_frame || !gui.font_bold) return;
+    char label[24];
+    std::snprintf(label, sizeof label, "Owned %u", units);
+    station_ui::thumbnail_badge(*draw, {unpack(a), unpack(b)}, *static_cast<ImFont*>(gui.font_bold),
+                                station_scale(gui), label);
+}
+
+void draw_station_sale(std::string_view id, EquipmentKind kind, uint32_t slot, Rect bounds, ImFont& font, float scale) {
     const int frame_number = ImGui::GetFrameCount();
     if (station_sale && (station_sale->site != frame.site || station_sale->board != frame.board ||
-                         station_sale->offer.id != id ||
+                         station_sale->offer.id != id || station_sale->slot != slot ||
                          station_sale->frame_number < frame_number - 1)) station_sale.reset();
     if (station_sale) station_sale->frame_number = frame_number;
     const station_ui::Overlay overlay("##paid_vehicles_station_sale", bounds);
     if (!overlay) return;
     frame.has_sale_action = true;
     const auto caption = station_sale
-        ? "Sell for " + resale_price(station_sale->offer.price, vehicle_resale_percentage(frame.site)) : sell_caption(kind);
+        ? "Sell for " + resale_total(station_sale->quote.cents) : sell_caption(kind);
     const float label_width = framework::gui::text_size(font, 12.5f * scale, caption.c_str()).x;
     const float caption_pixels = 12.5f * scale * std::min(1.0f,
         (bounds.max.x - bounds.min.x - 8.f * scale) / std::max(1.f, label_width));
@@ -306,56 +427,109 @@ void draw_station_sale(std::string_view id, EquipmentKind kind, Rect bounds, ImF
         if (station_sale) {
             frame.sale_confirmed = true;
         } else {
-            StationCatalog catalog{};
-            read_station(&catalog);
-            const auto current = shop_offers(catalog, stock_rows, refresh_price_catalog(frame.site),
-                                             &station_equipment_dispatchable);
+            const auto current = latest_offers();
             const auto item = std::find_if(current.begin(), current.end(), [id, kind](const EquipmentOffer& offer) {
                 return offer.id == id && offer.kind == kind;
             });
-            const auto reason = item == current.end() ? "Sale unavailable." :
-                sale_block_reason(equipment_sale_status(frame.site, id, item->price));
-            if (reason) loader->Toast(reason);
-            else station_sale = StationSale{frame.site, frame.board, *item, frame_number};
+            const auto quote = item == current.end() ? SaleQuote{} :
+                equipment_sale_quote(frame.site, id, item->price, slot, current);
+            if (const auto reason = sale_block_reason(quote.status)) {
+                framework::log(LogLevel::info, "shop", "Sale blocked for %.*s: %s",
+                               static_cast<int>(id.size()), id.data(), reason);
+                loader->Toast(reason);
+                station_sale_error = reason;
+            } else station_sale = StationSale{frame.site, frame.board, *item, quote,
+                                             sale_description(*item, quote, current), slot, frame_number};
         }
     }
+    if (!ImGui::IsItemHovered() || station_sale) station_sale_error = nullptr;
     if (station_sale && ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", kind == EquipmentKind::vehicle
-            ? "Confirm sale. The Forward Station will despawn deployed copies."
-            : "Confirm sale. This removes the item from your fleet.");
+        ImGui::SetTooltip("%s", station_sale->description.c_str());
+    else if (station_sale_error)
+        ImGui::SetTooltip("%s", station_sale_error);
 }
 
-bool station_despawn_button(const char* id, const char* caption, int font, int flags, uint64_t packed_pos,
-                            uint64_t packed_size, int disabled, uintptr_t detail, int style,
-                            uint16_t options, const char* reason) {
-    const auto native = reinterpret_cast<NativeStationAction>(original_despawn_button);
-    const auto model = frame.board && !native_shop_open() && ownership_active(frame.site) ?
-        selected_station_equipment() : std::string_view{};
-    if (model.empty() || !owns_vehicle(frame.site, model))
-        return native(id, caption, font, flags, packed_pos, packed_size, disabled, detail, style, options, reason);
+template<class DrawNative>
+bool station_action_with_sale(std::string_view model, EquipmentKind kind, uint32_t slot,
+                              uint64_t packed_pos, uint64_t packed_size, DrawNative draw_native) {
+    if (model.empty() || !frame.board || native_shop_open()) return draw_native(packed_size);
     const auto gui = framework::gui::capture(*loader);
     const framework::gui::FrameScope gui_frame(gui);
-    if (!gui_frame || !gui.font_bold)
-        return native(id, caption, font, flags, packed_pos, packed_size, disabled, detail, style, options, reason);
+    if (!gui_frame || !gui.font_bold) return draw_native(packed_size);
 
     const float scale = station_scale(gui);
-    const auto pos = unpack(packed_pos);
     auto size = unpack(packed_size);
-    const float gap = 7.f * scale;
-    const float sale_width = (size.x - gap) * .46f;
-    if (sale_width < 54.f * scale || size.y < 14.f * scale)
-        return native(id, caption, font, flags, packed_pos, packed_size, disabled, detail, style, options, reason);
-    const Rect sale{{pos.x + size.x - sale_width, pos.y}, {pos.x + size.x, pos.y + size.y}};
-    size.x -= sale_width + gap;
-    const bool activated = native(id, caption, font, flags, packed_pos, pack(size), disabled, detail, style, options, reason);
-    if (!activated) {
-        try {
-            draw_station_sale(model, station_equipment_kind(model), sale, *static_cast<ImFont*>(gui.font_bold), scale);
-        } catch (const std::exception& e) {
-            framework::log(LogLevel::error, "shop", "Unable to draw Station sale: %s", e.what());
-        }
+    Rect sale{};
+    if (!station_ui::split_action_row(unpack(packed_pos), size, sale, scale)) return draw_native(packed_size);
+    if (draw_native(pack(size))) return true;
+    try {
+        draw_station_sale(model, kind, slot, sale, *static_cast<ImFont*>(gui.font_bold), scale);
+    } catch (const std::exception& e) {
+        framework::log(LogLevel::error, "shop", "Unable to draw Station sale: %s", e.what());
     }
-    return activated;
+    return false;
+}
+
+bool station_spawn_button(const char* id, const char* caption, int font, int flags, uint64_t pos,
+                          uint64_t size, int enabled, uintptr_t detail, int style,
+                          uint16_t options, const char* reason) {
+    const auto native = reinterpret_cast<NativeStationAction>(original_spawn_button);
+    // Vehicles selects a model, never an individual On Site slot. Use the
+    // Shop's spare-first quote even when the station has disabled delivery.
+    return station_action_with_sale(frame.spawn_model, EquipmentKind::vehicle, UINT32_MAX, pos, size,
+        [&](uint64_t bounds) {
+            if (frame.no_spare && enabled) {
+                native(id, "NO SPARE VEHICLE", font, flags, pos, bounds, 0, detail, style, options,
+                       "Return one or buy another in the Shop.");
+                return false;
+            }
+            return native(id, caption, font, flags, pos, bounds, enabled, detail, style, options, reason);
+        });
+}
+
+bool station_despawn_button(const char* id, const char* caption, int font, int flags, uint64_t pos,
+                            uint64_t size, int enabled, uintptr_t detail, int style,
+                            uint16_t options, const char* reason) {
+    const auto native = reinterpret_cast<NativeStationAction>(original_despawn_button);
+    if (frame.board && !native_shop_open() && frame.site_vehicle &&
+        native_machines::loadout_machine(frame.site, frame.selected_slot)) {
+        native(id, "SITE OWNED", font, flags, pos, size, 0, detail, style, options,
+               "This equipment belongs to the site's ore load-out.");
+        return false;
+    }
+    // Keep the native owner name, including the disconnected-player label.
+    // A sale in multiplayer is a depot transaction after the network return.
+    if (frame.board && !native_shop_open() && multiplayer_station(frame.site)) {
+        if (frame.site_vehicle || frame.selected_slot == UINT32_MAX ||
+            !can_return_machine(frame.site, native_machines::local_player(frame.site), frame.selected_slot)) {
+            native(id, "OWNER ONLY", font, flags, pos, size, 0, detail, style, options,
+                   "Only the owner can despawn or sell this equipment.");
+            return false;
+        }
+        if (!enabled) return native(id, caption, font, flags, pos, size, 0, detail, style, options, reason);
+    }
+    auto model = frame.board && !native_shop_open() && ownership_active(frame.site) ?
+        selected_station_equipment() : std::string_view{};
+    const auto kind = station_equipment_kind(model);
+    const auto slot = kind == EquipmentKind::vehicle ? frame.selected_slot : UINT32_MAX;
+    if ((!model.empty() && !owns_vehicle(frame.site, model)) ||
+        (kind == EquipmentKind::vehicle && (frame.site_vehicle || slot == UINT32_MAX))) model = {};
+    if (multiplayer_station(frame.site) && kind != EquipmentKind::vehicle) model = {};
+    const auto pressed = station_action_with_sale(model, kind, slot, pos, size, [&](uint64_t bounds) {
+        return native(id, caption, font, flags, pos, bounds, enabled, detail, style, options, reason);
+    });
+    if (!frame.sale_confirmed || !station_sale || !station_sale->quote.network_return) return pressed;
+    // Return true to let Dirt Town construct the same order as Despawn.
+    frame.sale_confirmed = false;
+    const auto sale = std::exchange(station_sale, std::nullopt);
+    try {
+        if (price_still_current(sale->offer, latest_offers()) &&
+            request_vehicle_sale(frame.site, sale->offer, sale->quote, sale->slot)) return true;
+    } catch (const std::exception& e) {
+        framework::log(LogLevel::error, "shop", "Could not request vehicle return: %s", e.what());
+    }
+    loader->Toast("Equipment or price changed. Review the sale again.");
+    return false;
 }
 
 bool checkout_button(const char* id, const char* label, const char* confirm_label, bool confirming,
@@ -369,22 +543,25 @@ bool checkout_button(const char* id, const char* label, const char* confirm_labe
     return tab.draw(id, confirming ? confirm_label : label, button, confirming, enabled);
 }
 
-void draw_sale(const EquipmentOffer& item, ImFont& body, ImFont& bold, float s, ImVec2 a, float width) {
-    const auto reason = sale_block_reason(equipment_sale_status(frame.site, item.id, item.price));
-    if (reason) confirming_sale = false;
-    if (checkout_button("##sell", sell_caption(item.kind), "Confirm sale", confirming_sale, !reason, bold, s, a, width)) {
+bool draw_sale(const EquipmentOffer& item, const SaleQuote& sale, ImFont& body, ImFont& bold, float s, ImVec2& a, float width) {
+    const auto reason = sale_block_reason(sale.status);
+    if (reason || (confirming_sale && !(*confirming_sale == sale))) confirming_sale.reset();
+    if (checkout_button("##sell", sell_caption(item.kind), "Confirm sale", confirming_sale.has_value(), !reason, bold, s, a, width)) {
         if (!confirming_sale) {
-            confirming_sale = true;
+            confirming_purchase = false;
+            purchase_message = nullptr;
+            confirming_sale = sale;
         } else {
-            confirming_sale = false;
-            complete_sale(item);
+            confirming_sale.reset();
+            complete_sale(item, sale);
+            return true;
         }
     }
-    const char* confirmation = item.kind == EquipmentKind::vehicle
-        ? "Selling removes this model from your fleet and despawns deployed copies."
-        : "Selling removes this item from your fleet.";
-    const auto text = reason ? reason : confirming_sale ? confirmation : nullptr;
+    const auto confirmation = sale_description(item, sale, offers);
+    const auto text = reason ? reason : (confirming_sale || !sale.tools.empty()) ? confirmation.c_str() : nullptr;
     if (text) ImGui::GetWindowDrawList()->AddText(&body, 12 * s, a, muted, text, nullptr, width);
+    a.y += std::max(28 * s, text ? framework::gui::text_size(body, 12 * s, text, width).y : 0.f) + 6 * s;
+    return false;
 }
 
 void draw_left(const ShopSection& section, ImFont* body, ImFont* bold, float s, float right) {
@@ -413,41 +590,59 @@ void draw_left(const ShopSection& section, ImFont* body, ImFont* bold, float s, 
     } else {
         dl.AddText(bold, 17 * s, a, ink, item->name.c_str(), nullptr, b.x - a.x - 16 * s);
         a.y += 41 * s;
-        const bool owned = owns_vehicle(frame.site, item->id);
-        const bool selling = owned;
+        const auto units = owned_units(frame.site, item->id);
+        const bool selling = units != 0;
+        const bool vehicle = item->kind == EquipmentKind::vehicle;
         const int percentage = vehicle_resale_percentage(frame.site);
+        const auto sale = selling ? equipment_sale_quote(frame.site, item->id, item->price, UINT32_MAX, offers) : SaleQuote{};
         const auto quote = selling ? "Resale value (" + std::to_string(percentage) + "%)   " +
-                                        resale_price(item->price, percentage)
+                                        resale_total(sale.status == EquipmentSaleResult::ready ? sale.cents :
+                                                     vehicle_sale_cents(item->price, percentage))
                                    : "Quoted price   " + format_shop_price(item->price);
         const float width = b.x - a.x - 16 * s;
         dl.AddText(body, 14 * s, a, ink, quote.c_str(), nullptr, selling ? width : 0.f);
         a.y += 24 * s;
         if (selling) a.y += std::max(0.f, framework::gui::text_size(*body, 14 * s, quote.c_str(), width).y - 14 * s);
-        if (!selling) confirming_sale = false;
-        if (owned) confirming_purchase = false;
+        if (!selling) confirming_sale.reset();
+        if (selling && !vehicle) confirming_purchase = false;
         if (!item->dispatchable) {
             const char* notice = "This item is unavailable to dispatch in this game build.";
             dl.AddText(body, 12 * s, a, muted, notice, nullptr, width);
             a.y += framework::gui::text_size(*body, 12 * s, notice, width).y + 8 * s;
         }
         if (!ownership_active(frame.site)) {
-            dl.AddText(body, 12 * s, a, muted, "Purchase preview. Ownership requires an enabled single-player site.",
+            dl.AddText(body, 12 * s, a, muted, "Purchase preview. Equipment ownership is unavailable.",
                        nullptr, width);
-        } else if (selling) {
-            draw_sale(*item, *body, *bold, s, a, width);
-        } else {
+        } else if ((!selling || !draw_sale(*item, sale, *body, *bold, s, a, width)) &&
+                   (!selling || (vehicle && item->dispatchable))) {
+            if (selling) {
+                const auto deployed = deployed_units(frame.site, item->id);
+                auto summary = "Owned   " + std::to_string(units);
+                if (deployed) summary += "     Yours on site   " + std::to_string(*deployed);
+                dl.AddText(body, 14 * s, a, ink, summary.c_str(), nullptr, width);
+                a.y += framework::gui::text_size(*body, 14 * s, summary.c_str(), width).y + 9 * s;
+                const auto price = "Unit price   " + format_shop_price(item->price);
+                dl.AddText(body, 14 * s, a, ink, price.c_str(), nullptr, width);
+                a.y += framework::gui::text_size(*body, 14 * s, price.c_str(), width).y + 9 * s;
+            }
             const auto funds = vehicle_balance(frame.site);
             const bool affordable = funds && can_afford_vehicle(*funds, item->price);
-            if (checkout_button("##buy", section.buy, "Confirm purchase", confirming_purchase, affordable, *bold, s, a, width)) {
+            const bool full = units >= max_vehicle_units;
+            const bool needs_save = item->price > 0 && fleet_needs_checkpoint(frame.site);
+            if (needs_save) confirming_purchase = false;
+            if (checkout_button("##buy", selling ? "Buy another" : section.buy, "Confirm purchase",
+                                confirming_purchase, affordable && !full && !needs_save, *bold, s, a, width)) {
                 if (!confirming_purchase) {
+                    confirming_sale.reset();
+                    purchase_message = nullptr;
                     confirming_purchase = true;
-                } else if (!price_still_current(*item)) {
+                } else if (!price_still_current(*item, latest_offers())) {
                     confirming_purchase = false;
                     loader->Toast("Quote updated. Review the current price.");
                 } else {
                     switch (buy_vehicle(frame.site, item->id, item->price)) {
                     case PurchaseResult::bought:
-                        loader->Toast("Purchase complete. Ready to dispatch.");
+                        loader->Toast("Purchase complete.");
                         break;
                     case PurchaseResult::owned: break;
                     case PurchaseResult::insufficient_funds: purchase_message = "Insufficient funds."; break;
@@ -456,8 +651,10 @@ void draw_left(const ShopSection& section, ImFont* body, ImFont* bold, float s, 
                     confirming_purchase = false;
                 }
             }
-            const auto text = purchase_message ? purchase_message : !affordable ? "Insufficient funds." :
-                confirming_purchase ? "One unit for this save, available to dispatch after purchase." : nullptr;
+            const auto text = needs_save ? (sale.status == EquipmentSaleResult::checkpoint_required ? nullptr : checkpoint_notice) :
+                full ? "You own the maximum of 20 vehicles of this model." :
+                purchase_message ? purchase_message : !affordable ? "Insufficient funds." :
+                confirming_purchase ? "Buy one copy at the quoted price." : nullptr;
             if (text) dl.AddText(body, 12 * s, a, muted, text, nullptr, b.x - a.x - 16 * s);
         }
     }
@@ -497,8 +694,9 @@ void draw_offers(EquipmentKind kind, ImFont* bold, float s, Rect area) {
                 const auto state = card.interact(offer.id.c_str(), {a, b});
                 if (state.activated && selected != offer.id) select_offer(offer.id);
                 if (!ImGui::IsItemVisible()) continue;
-                const auto price = !offer.dispatchable ? "Unavailable" :
-                    owns_vehicle(frame.site, offer.id) ? "Owned" : format_shop_price(offer.price);
+                const auto units = owned_units(frame.site, offer.id);
+                const auto price = !offer.dispatchable ? "Unavailable" : !units ? format_shop_price(offer.price) :
+                    offer.kind == EquipmentKind::vehicle ? "Owned " + std::to_string(units) : "Owned";
                 card.paint({a, b}, image_height, offer.name.c_str(), price.c_str(), state, selected == offer.id,
                     [&](ImDrawList& draw, Rect image, float rounding, ImDrawFlags corners) {
                         thumbnail(frame.ui, &draw, offer.id.c_str(), pack(image.min), pack(image.max), rounding, corners);
@@ -609,7 +807,7 @@ void render_shop() {
             return offer.kind == kind && offer.id == selected && shop_offer_visible(offer);
         });
         confirming_purchase = false;
-        confirming_sale = false;
+        confirming_sale.reset();
         purchase_message = nullptr;
         if (switched_section) {
             active_category = 0;
@@ -653,11 +851,11 @@ bool initialize_vehicle_shop(const MLApi& api, ReadStationCatalog read_catalog, 
     loader = &api;
     read_station = read_catalog;
     stock_rows = stock_count;
-    constexpr unsigned char image_prologue[]{0x55, 0x57, 0x56, 0x53, 0x48, 0x81, 0xec, 0x18, 0x01, 0x00, 0x00};
+    constexpr unsigned char image_prologue[]{0x57,0x56,0x53,0x48,0x81,0xec,0x10,0x01,0x00,0x00,0x4c,0x89,0x8c,0x24,0x48,0x01,0x00,0x00};
     constexpr unsigned char measure_prologue[]{0x53, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x89, 0xD3, 0x89, 0xCA};
-    constexpr uint32_t image_rva = 0x12E7990;
-    constexpr uint32_t measure_rva = 0x12DE190;
-    constexpr uint32_t station_slot_rva = 0xCF67B0;
+    constexpr uint32_t image_rva = 0x134D8F0;
+    constexpr uint32_t measure_rva = 0x133C350;
+    constexpr uint32_t station_slot_rva = 0xD57500;
     constexpr uint8_t station_slot_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53};
     if (std::memcmp(api.game + image_rva, image_prologue, sizeof image_prologue) != 0 ||
         std::memcmp(api.game + measure_rva, measure_prologue, sizeof measure_prologue) != 0) {
@@ -668,20 +866,31 @@ bool initialize_vehicle_shop(const MLApi& api, ReadStationCatalog read_catalog, 
     measure_caption = reinterpret_cast<NativeMeasure>(api.game + measure_rva);
     if (std::memcmp(api.game + station_slot_rva, station_slot_prologue, sizeof station_slot_prologue) == 0)
         station_slot = reinterpret_cast<NativeStationSlot>(api.game + station_slot_rva);
-    ready = api.HookCall(mod_id, 0x12F607C, 0x12DE1F0, reinterpret_cast<void*>(&tab_text), &original_text) &&
-            api.HookCall(mod_id, 0x12F3F8C, 0x182A260, reinterpret_cast<void*>(&footer_rect), &original_footer) &&
-            api.HookCall(mod_id, 0x12F6156, 0x182A3D0, reinterpret_cast<void*>(&paper_rect), &original_paper) &&
-            api.HookCall(mod_id, 0x12F5F37, 0x13418B0, reinterpret_cast<void*>(&translate_tab), &original_translate_tab) &&
-            api.HookCall(mod_id, 0x12F5FEA, 0x1303430, reinterpret_cast<void*>(&native_tab), &original_tab) &&
-            api.HookCall(mod_id, 0x12F57FD, 0x12E1EE0, reinterpret_cast<void*>(&native_card_category), &original_card_category) &&
-            api.HookCall(mod_id, 0x12F398C, 0x1956D38, reinterpret_cast<void*>(&native_offer_match), &original_offer_match);
+    ready = api.HookCall(mod_id, 0x1370F65, 0x133C3B0, reinterpret_cast<void*>(&tab_text), &original_text) &&
+            api.HookCall(mod_id, 0x136E7F4, 0x18A34E0, reinterpret_cast<void*>(&footer_rect), &original_footer) &&
+            api.HookCall(mod_id, 0x136EBEF, 0x18A3650, reinterpret_cast<void*>(&paper_rect), &original_paper) &&
+            api.HookCall(mod_id, 0x1370E47, 0x13BE2D0, reinterpret_cast<void*>(&translate_tab), &original_translate_tab) &&
+            api.HookCall(mod_id, 0x1370EE0, 0x137A7B0, reinterpret_cast<void*>(&native_tab), &original_tab) &&
+            api.HookCall(mod_id, 0x1370C53, 0x13411B0, reinterpret_cast<void*>(&native_card_category), &original_card_category) &&
+            api.HookCall(mod_id, 0x136E20C, 0x19CFFB8, reinterpret_cast<void*>(&native_offer_match), &original_offer_match);
     if (ready)
         framework::log(LogLevel::info, "shop", "Shop hooks installed (%zu stock catalog rows)", stock_rows);
     else framework::log(LogLevel::error, "shop", "Shop unavailable: a required hook was rejected");
     if (ready && (!station_slot ||
-        !api.HookCall(mod_id, 0x12F7A44, 0x12E1E40, reinterpret_cast<void*>(&copy_station_selection), &original_selection_copy) ||
-        !api.HookCall(mod_id, 0x12FAAF6, 0x12E1210, reinterpret_cast<void*>(&station_despawn_button), &original_despawn_button)))
+        !api.HookCall(mod_id, 0x136FA65, 0x1360780, reinterpret_cast<void*>(&station_details), &original_details) ||
+        !api.HookCall(mod_id, 0x1361158, 0x133ECA0, reinterpret_cast<void*>(&station_despawn_button), &original_despawn_button)))
         framework::log(LogLevel::error, "shop", "Forward Station equipment sale hooks unavailable");
+    if (ready && (!api.HookCall(mod_id, 0x1371797, 0x13494A0, reinterpret_cast<void*>(&station_return_help), &original_return_help) ||
+        !api.HookCall(mod_id, 0x1361EAC, 0x1341260, reinterpret_cast<void*>(&station_away_help), &original_away_help)))
+        framework::log(LogLevel::warning, "shop", "Native station return hints unavailable");
+    if (ready && (!api.HookCall(mod_id, 0x1362913, 0x13417D0, reinterpret_cast<void*>(&count_for_spawn), &original_count) ||
+        !api.HookCall(mod_id, 0x13638A6, 0x133ECA0, reinterpret_cast<void*>(&station_spawn_button), &original_spawn_button)))
+        framework::log(LogLevel::error, "shop", "Spawn button preview unavailable");
+    if (ready) {
+        const bool first = api.HookCall(mod_id, 0x1371323, image_rva, reinterpret_cast<void*>(&station_card_image<0>), &original_card_images[0]);
+        const bool second = api.HookCall(mod_id, 0x13731DA, image_rva, reinterpret_cast<void*>(&station_card_image<1>), &original_card_images[1]);
+        if (!first || !second) framework::log(LogLevel::error, "shop", "Vehicle ownership badge hook unavailable");
+    }
     return ready;
 }
 
@@ -693,11 +902,14 @@ void begin_vehicle_shop(uintptr_t ui, uintptr_t site, uintptr_t board) {
 }
 
 int end_vehicle_shop(int native_result) {
-    if (!frame.has_sale_action || native_shop_open()) station_sale.reset();
+    if (!frame.has_sale_action || native_shop_open()) {
+        station_sale.reset();
+        station_sale_error = nullptr;
+    }
     if (frame.sale_confirmed && station_sale) {
         const auto sale = std::exchange(station_sale, std::nullopt);
         try {
-            complete_sale(sale->offer);
+            complete_sale(sale->offer, sale->quote, sale->slot);
         } catch (const std::exception& e) {
             framework::log(LogLevel::error, "shop", "Unable to complete Station sale: %s", e.what());
         }

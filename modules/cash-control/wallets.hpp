@@ -42,10 +42,5 @@ void save_map_cash(const std::filesystem::path& local_map, const MapCash& loaded
                    const GroupCashEdit& group = {});
 std::string wallet_key(const std::filesystem::path& local_map, std::string_view group);
 ProfileCash read_cash(const std::filesystem::path& profile_file);
-// The caller holds the profile lock so only the first site to open a wallet can seed it.
-double open_wallet(const std::filesystem::path& profile_file, const std::string& key,
-                   const std::filesystem::path& local_map, double starting_cash);
-std::string profile_payload(std::string_view native_payload, ProfileCash& cash, std::string_view key);
-void write_wallet_backup(const std::filesystem::path& profile_file, const Wallets& balances) noexcept;
-
+std::string profile_payload(std::string_view native_payload, const ProfileCash& cash, bool scoped);
 } // namespace cash_control

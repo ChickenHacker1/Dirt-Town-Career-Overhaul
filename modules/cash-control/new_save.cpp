@@ -1,9 +1,10 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <objbase.h>
 
 #include "new_save.hpp"
+#include "linked_saves.hpp"
+#include "framework/release_features.hpp"
 #include "wallets.hpp"
 #include "framework/gui/new_save_client.hpp"
 #include "framework/native_site.hpp"
@@ -14,19 +15,15 @@
 #include <memory>
 #include <stdexcept>
 
-#pragma comment(lib, "Ole32.lib")
 
 namespace cash_control {
 namespace {
 namespace panel = framework::gui::new_save;
 constexpr char mod_id[] = "cash_control";
 constexpr std::string_view record_version = "cash_control:1:";
+constexpr std::string_view linked_record = "cash_control:2:run:";
 constexpr size_t amount_capacity = 64;
 bool section_ready;
-
-bool valid_wallet_id(std::string_view id) {
-    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
-}
 
 std::optional<double> parse_amount(std::string_view text) {
     double amount = 0;
@@ -43,24 +40,12 @@ std::array<char, amount_capacity> format_amount(double amount) {
     return text;
 }
 
-std::string new_wallet_id() {
-    GUID guid{};
-    if (FAILED(CoCreateGuid(&guid))) throw std::runtime_error("Could not assign a cash account ID");
-    constexpr char hex[] = "0123456789abcdef";
-    std::string id;
-    id.reserve(2 * sizeof(guid));
-    const auto* bytes = reinterpret_cast<const unsigned char*>(&guid);
-    for (size_t i = 0; i < sizeof(guid); ++i) {
-        id.push_back(hex[bytes[i] >> 4]);
-        id.push_back(hex[bytes[i] & 15]);
-    }
-    return id;
-}
-
 struct CashDraft {
     int32_t isolated = 0;
+    int32_t share_linked = 0;
+    bool linked_map = false;
+    const LSApi* linked_settings = nullptr;
     std::array<char, amount_capacity> amount{};
-    std::string wallet_id;
     bool used = false;
 };
 
@@ -74,24 +59,36 @@ void* begin_cash(const wchar_t* site_file) {
     auto settings = std::make_unique<CashDraft>();
     settings->isolated = defaults.enabled;
     settings->amount = format_amount(defaults.starting_cash);
-    try {
-        settings->wallet_id = new_wallet_id();
-    } catch (const std::exception& error) {
-        framework::log(framework::LogLevel::error, "new save", "%s", error.what());
+    if constexpr (framework::release_features::linked_maps) if (const auto* linked = linked_saves::api()) {
+        if (linked->size >= sizeof(LSApi) && linked->new_save_linked) {
+            settings->linked_settings = linked;
+            settings->share_linked = 1;
+        } else {
+            LSEntry member{};
+            settings->linked_map = linked->map_member(site_file, &member) == LS_OK;
+            settings->share_linked = settings->linked_map;
+        }
     }
     return settings.release();
 }
 
 int32_t draw_cash(void* draft, const DTNewSaveWidgets* ui) {
     auto& settings = *static_cast<CashDraft*>(draft);
-    ui->checkbox("Isolate this save's cash account", &settings.isolated);
-    const auto flags = DT_NEW_SAVE_TEXT_NUMBER | (settings.isolated ? 0 : DT_NEW_SAVE_TEXT_DISABLED);
+    if constexpr (framework::release_features::linked_maps) {
+        if (settings.linked_settings) settings.linked_map = settings.linked_settings->new_save_linked() != 0;
+        if (settings.linked_map) ui->checkbox("Use the linked run's cash account", &settings.share_linked);
+    }
+    const bool active_share = framework::release_features::linked_maps && settings.linked_map && settings.share_linked;
+    if (!active_share) ui->checkbox("Isolate this save's cash account", &settings.isolated);
+    const auto flags = DT_NEW_SAVE_TEXT_NUMBER | (active_share || settings.isolated ? 0 : DT_NEW_SAVE_TEXT_DISABLED);
     ui->text_field("Starting Cash", settings.amount.data(), settings.amount.size(), flags);
-    if (!settings.isolated) return 1;
-    if (settings.wallet_id.empty()) {
-        ui->text("Could not prepare the cash account. Cancel and choose New again.");
+    if (active_share) {
+        ui->text("Starting cash applies only when the run opens its shared account.");
+        if (parse_amount(settings.amount.data())) return 1;
+        ui->text("Enter a starting amount of zero or more.");
         return 0;
     }
+    if (!settings.isolated) return 1;
     if (parse_amount(settings.amount.data())) return 1;
     ui->text("Enter a starting amount of zero or more.");
     return 0;
@@ -103,20 +100,18 @@ constexpr DTNewSaveProvider cash_provider{
 };
 } // namespace
 
-std::string encode_save_cash(const SaveCash& cash) {
-    if (!cash.isolated()) return std::string(record_version) + "global";
-    if (!valid_wallet_id(cash.wallet_id) || !valid_starting_cash(cash.starting_cash))
-        throw std::runtime_error("Invalid save cash account");
-    return std::string(record_version) + cash.wallet_id + ':' + format_amount(cash.starting_cash).data();
-}
-
 SaveCash decode_save_cash(std::string_view record) {
+    if (record.substr(0, linked_record.size()) == linked_record) {
+        const auto run = record.substr(linked_record.size());
+        if (valid_wallet_id(run)) return {std::string(run), 0, true};
+        throw std::runtime_error("Invalid cash account");
+    }
     if (record.substr(0, record_version.size()) != record_version)
         throw std::runtime_error("Unsupported save cash settings");
     record.remove_prefix(record_version.size());
     if (record == "global") return {};
     if (record.size() > 33 && record[32] == ':' && valid_wallet_id(record.substr(0, 32))) {
-        if (const auto amount = parse_amount(record.substr(33))) return {std::string(record.substr(0, 32)), *amount};
+        if (const auto amount = parse_amount(record.substr(33))) return {std::string(record.substr(0, 32)), *amount, false, true};
     }
     throw std::runtime_error("Invalid save cash settings");
 }
@@ -127,9 +122,13 @@ std::optional<SaveCash> take_new_save_cash() {
     auto* settings = static_cast<CashDraft*>(panel::launch_settings(mod_id));
     if (!settings || settings->used) return {};
     settings->used = true;
+    if (framework::release_features::linked_maps && settings->linked_map && settings->share_linked) {
+        if (const auto amount = parse_amount(settings->amount.data())) return SaveCash{{}, *amount, true};
+        return {};
+    }
     if (!settings->isolated) return SaveCash{};
-    if (const auto amount = parse_amount(settings->amount.data()); amount && !settings->wallet_id.empty())
-        return SaveCash{std::move(settings->wallet_id), *amount};
+    if (const auto amount = parse_amount(settings->amount.data()))
+        return SaveCash{{}, *amount, false, true};
     return {};
 }
 } // namespace cash_control

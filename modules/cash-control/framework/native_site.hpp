@@ -5,7 +5,7 @@
 #include <string>
 
 namespace pricing_site {
-inline constexpr uintptr_t filename_offset = 0x5CF0;
+inline constexpr uintptr_t filename_offset = 0x5D20;
 namespace fs = std::filesystem;
 
 inline fs::path local_root() {

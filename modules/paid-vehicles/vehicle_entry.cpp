@@ -17,30 +17,26 @@
 namespace {
 namespace entry {
 constexpr char mod_id[] = "paid_vehicles";
-constexpr uint32_t driver_rva = 0xD4AE30;
-constexpr uint32_t passenger_rva = 0xD4B900;
-constexpr uint32_t cycle_candidate_rva = 0xD01AC0;
-constexpr uint32_t timed_entry_rva = 0xD4A6E0;
-constexpr uint32_t spawn_vehicle_rva = 0x1055A80;
-constexpr uint8_t spawn_vehicle_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,
-                                           0x48,0x81,0xEC,0x28,0x02,0x00,0x00};
-constexpr uint32_t release_spawn_result_rva = 0x1C0E7A0;
+constexpr uint32_t driver_rva = 0xDB1C90;
+constexpr uint32_t passenger_rva = 0xDB26C0;
+constexpr uint32_t cycle_candidate_rva = 0xD61250;
+constexpr uint32_t timed_entry_rva = 0xDB1610;
+constexpr uint32_t spawn_vehicle_rva = 0x10AF850;
+constexpr uint8_t spawn_vehicle_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x81,0xec,0x38,0x02,0x00,0x00};
+constexpr uint32_t release_spawn_result_rva = 0x1CFA990;
 constexpr uint8_t release_spawn_result_prologue[]{0xe9,0xdb,0xff,0xff,0xff};
-constexpr uint32_t excavator_tool_rva = 0xCB8F80;
-constexpr uint8_t excavator_tool_prologue[]{0x48,0x8b,0x89,0x38,0x18,0x01,0x00,0xe9,0xc4,0xda,0xfe,0xff};
-constexpr uint32_t work_tool_rva = 0x1A64F00;
-constexpr uint8_t work_tool_prologue[]{0x53,0x85,0xd2,0x0f,0x88,0xc2,0x01,0x00,0x00,0x4c,0x8b,0x81,0x10,0x51,0x01,0x00};
-constexpr uint32_t fit_excavator_tool_rva = 0x2A3A60;
-constexpr uint8_t fit_excavator_tool_prologue[]{0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x81,0xec,0x70,0x02,0x00,0x00};
+constexpr uint32_t work_tool_rva = 0x1B779C0;
+constexpr uint8_t work_tool_prologue[]{0x53,0x48,0x83,0xec,0x30,0x49,0x89,0xc8,0x85,0xd2,0x0f,0x88,0xbb,0x01,0x00,0x00};
+constexpr uint32_t fit_excavator_tool_rva = 0x3193F0;
+constexpr uint8_t fit_excavator_tool_prologue[]{0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x81,0xec,0x68,0x01,0x00,0x00};
 constexpr uintptr_t fit_work_tool_virtual_offset = 0x48;
-constexpr uintptr_t physics_world_offset = 0x4A20;
-constexpr uintptr_t terrain_rect_offset = 0x2C58;
-constexpr uintptr_t terrain_cell_size_offset = 0x5CE4;
+constexpr uintptr_t terrain_rect_offset = 0x2C20;
+constexpr uintptr_t terrain_cell_size_offset = 0x5D14;
 using namespace native_machines;
-constexpr uintptr_t entry_ticks_offset = 0x15830;
-constexpr uintptr_t entry_target_offset = 0x15834;
-constexpr uintptr_t controlled_machine_offset = 0x154EC;
-constexpr uintptr_t control_mode_offset = 0x154F0;
+constexpr uintptr_t entry_ticks_offset = 0x15E90;
+constexpr uintptr_t entry_target_offset = 0x15E94;
+constexpr uintptr_t controlled_machine_offset = 0x15B5C;
+constexpr uintptr_t control_mode_offset = 0x15B60;
 
 using DriverEntry = void (*)(uintptr_t, size_t);
 using PassengerEntry = void (*)(uintptr_t, size_t, int);
@@ -49,7 +45,7 @@ using TimedEntry = void (*)(uintptr_t);
 const MLApi* loader;
 const Catalog& (*equipment_catalog)(uintptr_t);
 std::atomic<bool> installed{false};
-void* original_driver[4];
+void* original_driver[5];
 void* original_passenger;
 void* original_candidate[3];
 void* original_timed_entry;
@@ -60,7 +56,7 @@ struct SpawnString {
     char storage[16]{};
 };
 
-// Native placement request for a named machine on Dirt Town 25c710534b58.
+// Native placement request for a named machine on Dirt Town 8bc760ee0dcf.
 struct SpawnRequest {
     uintptr_t definition = 0;
     SpawnString model;
@@ -74,7 +70,9 @@ static_assert(offsetof(SpawnRequest, x) == 0x28);
 static_assert(offsetof(SpawnRequest, name) == 0x38);
 static_assert(offsetof(SpawnRequest, placement) == 0x70);
 
-struct SpawnResult { uintptr_t first, end, capacity; };
+struct SpawnResult { uintptr_t first, count, capacity; };
+using Spawn = SpawnResult* (*)(SpawnResult*, uintptr_t, const SpawnRequest*);
+Spawn spawn_native;
 
 bool spawn_location_valid(uintptr_t site, float x, float z, float yaw) {
     if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(yaw) || std::abs(yaw) > 360.f) return false;
@@ -136,22 +134,19 @@ bool native_matches(uint32_t offset, const uint8_t (&signature)[N]) {
 }
 
 bool fitting_available() {
-    return native_matches(excavator_rva, excavator_prologue) &&
-           native_matches(excavator_tool_rva, excavator_tool_prologue) &&
-           native_matches(work_tool_rva, work_tool_prologue) &&
+    return native_matches(work_tool_rva, work_tool_prologue) &&
            native_matches(fit_excavator_tool_rva, fit_excavator_tool_prologue) &&
            native_matches(remove_vehicle_rva, remove_vehicle_prologue);
 }
 
 std::optional<size_t> spawn_machine(uintptr_t site, const SpawnRequest& request) {
     SpawnResult result{};
-    using Spawn = SpawnResult* (*)(SpawnResult*, uintptr_t, const SpawnRequest*);
     using Release = void (*)(uintptr_t, size_t);
-    reinterpret_cast<Spawn>(loader->game + spawn_vehicle_rva)(&result, site, &request);
+    spawn_native(&result, site, &request);
     std::optional<size_t> first;
     if (result.first) {
-        if (result.end > result.first) first = *reinterpret_cast<const size_t*>(result.first);
-        reinterpret_cast<Release>(loader->game + release_spawn_result_rva)(result.first, result.capacity - result.first);
+        if (result.count) first = *reinterpret_cast<const size_t*>(result.first);
+        reinterpret_cast<Release>(loader->game + release_spawn_result_rva)(result.first, result.capacity * sizeof(size_t));
     }
     return first;
 }
@@ -163,7 +158,7 @@ Function machine_virtual(uintptr_t machine, uintptr_t offset) {
 }
 
 uintptr_t fitted_tool(uintptr_t machine, uintptr_t excavator) {
-    if (excavator) return *reinterpret_cast<const uintptr_t*>(excavator + excavator_payload_offset);
+    if (excavator) return *reinterpret_cast<const uintptr_t*>(excavator);
     using Holder = const uintptr_t* (*)(uintptr_t);
     const auto* holder = machine_virtual<Holder>(machine, hitch_holder_virtual_offset)(machine);
     return holder ? *holder : 0;
@@ -175,8 +170,7 @@ bool remove_delivery_machine(uintptr_t site, size_t slot) {
 }
 
 bool fit_default_attachment(uintptr_t site, uintptr_t machine, const SpawnRequest& vehicle, std::string_view id) {
-    using Lookup = uintptr_t (*)(uintptr_t, uintptr_t);
-    const auto excavator = reinterpret_cast<Lookup>(loader->game + excavator_rva)(site, machine);
+    const auto excavator = excavator_coupler(machine);
     if (fitted_tool(machine, excavator)) return true;
     const SpawnRequest tool{0, {id.data(), id.size()}, vehicle.x, vehicle.z, vehicle.yaw, {}};
     const auto slot = spawn_machine(site, tool);
@@ -187,7 +181,8 @@ bool fit_default_attachment(uintptr_t site, uintptr_t machine, const SpawnReques
     using Fit = void (*)(uintptr_t, uintptr_t, uintptr_t);
     const auto world = site + physics_world_offset;
     if (excavator) {
-        const auto endpoint = reinterpret_cast<Lookup>(loader->game + excavator_tool_rva)(site, roster(site).at(*slot));
+        const auto tool_machine = roster(site).at(*slot);
+        const auto endpoint = machine_virtual<uintptr_t (*)(uintptr_t)>(tool_machine, excavator_tool_virtual_offset)(tool_machine);
         if (endpoint) reinterpret_cast<Fit>(loader->game + fit_excavator_tool_rva)(excavator, world, endpoint);
     } else {
         using WorkTool = uintptr_t (*)(uintptr_t, int32_t);
@@ -217,7 +212,6 @@ VehicleEntrySession* active_session(uintptr_t site) {
 
 struct EntryPermission {
     bool allowed = true;
-    std::string_view claim_model{};
 };
 
 EntryPermission entry_permission(uintptr_t site, size_t index, bool notify) noexcept {
@@ -238,7 +232,7 @@ EntryPermission entry_permission(uintptr_t site, size_t index, bool notify) noex
                 if (rule) {
                     if (*rule) return {};
                 } else if (!session->restrict_unowned) {
-                    return {true, id};
+                    return {};
                 } else if (owns_vehicle(site, id)) {
                     return {};
                 }
@@ -270,31 +264,11 @@ EntryPermission entry_permission(uintptr_t site, size_t index, bool notify) noex
     }
 }
 
-bool controlling_vehicle(uintptr_t site, size_t index) {
-    constexpr int32_t drive_mode = 2;
-    const auto machine = *reinterpret_cast<const int32_t*>(site + controlled_machine_offset);
-    return machine >= 0 && static_cast<size_t>(machine) == index &&
-           *reinterpret_cast<const int32_t*>(site + control_mode_offset) == drive_mode;
-}
-
-void claim_entered_vehicle(uintptr_t site, size_t index, std::string_view model) noexcept {
-    if (model.empty() || !controlling_vehicle(site, index) || placed_model(site, index) != model) return;
-    try {
-        if (!owns_vehicle(site, model) && !set_vehicle_owned(site, model, true))
-            framework::log(framework::LogLevel::warning, "vehicle entry", "Could not record ownership of %.*s",
-                           static_cast<int>(model.size()), model.data());
-    } catch (const std::exception& error) {
-        framework::log(framework::LogLevel::warning, "vehicle entry", "Could not record vehicle ownership: %s", error.what());
-    }
-}
-
 template<size_t caller>
 void enter_driver(uintptr_t site, size_t index) {
     const auto permission = entry_permission(site, index, true);
     if (!permission.allowed) return;
-    const bool claim = !permission.claim_model.empty() && !controlling_vehicle(site, index);
     reinterpret_cast<DriverEntry>(original_driver[caller])(site, index);
-    if (claim) claim_entered_vehicle(site, index, permission.claim_model);
 }
 
 void enter_passenger(uintptr_t site, size_t index, int seat) {
@@ -309,13 +283,11 @@ bool cycle_candidate(uintptr_t site, size_t index) {
 }
 
 void advance_timed_entry(uintptr_t site) {
-    std::string_view claim;
-    size_t index = 0;
     if (active_session(site)) {
         auto& remaining = *reinterpret_cast<int32_t*>(site + entry_ticks_offset);
         auto& target = *reinterpret_cast<int32_t*>(site + entry_target_offset);
         if (remaining > 0 && target >= 0) {
-            index = static_cast<size_t>(target);
+            const auto index = static_cast<size_t>(target);
             const auto permission = entry_permission(site, index, true);
             if (!permission.allowed) {
                 // Use the native cancellation state before the approach or control transition.
@@ -323,17 +295,15 @@ void advance_timed_entry(uintptr_t site) {
                 target = -1;
                 return;
             }
-            if (!permission.claim_model.empty() && !controlling_vehicle(site, index)) claim = permission.claim_model;
         }
     }
     reinterpret_cast<TimedEntry>(original_timed_entry)(site);
-    claim_entered_vehicle(site, index, claim);
 }
 bool install(const MLApi& api) {
     if (!native_build::supported(api)) return false;
-    constexpr uint8_t driver_prologue[]{0x41,0x57,0x41,0x56,0x57,0x56,0x53,0x48,0x83,0xEC,0x30};
+    constexpr uint8_t driver_prologue[]{0x41,0x56,0x57,0x56,0x53,0x48,0x83,0xec,0x38,0x48,0x8b,0x81,0x18,0x5c,0x01,0x00};
     constexpr uint8_t passenger_prologue[]{0x57,0x56,0x53,0x48,0x81,0xEC,0x90,0x01,0x00,0x00};
-    constexpr uint8_t cycle_candidate_prologue[]{0x56,0x53,0x48,0x83,0xEC,0x28,0x48,0x8B,0x81,0x10,0x51,0x01,0x00};
+    constexpr uint8_t cycle_candidate_prologue[]{0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x81,0x68,0x57,0x01,0x00};
     constexpr uint8_t timed_entry_prologue[]{0x41,0x57,0x41,0x56,0x55,0x57,0x56,0x53,0x48,0x81,0xEC,0x18,0x01,0x00,0x00};
     if (std::memcmp(api.game + driver_rva, driver_prologue, sizeof driver_prologue) ||
         std::memcmp(api.game + passenger_rva, passenger_prologue, sizeof passenger_prologue) ||
@@ -341,17 +311,19 @@ bool install(const MLApi& api) {
         std::memcmp(api.game + timed_entry_rva, timed_entry_prologue, sizeof timed_entry_prologue)) return false;
 
     loader = &api;
+    spawn_native = reinterpret_cast<Spawn>(api.game + spawn_vehicle_rva);
     // The local action dispatcher distinguishes Enter (8), Board (9), and Exit (1).
     // The three input shortcuts call the same driver action directly.
-    installed = api.HookCall(mod_id, 0x11FC757, driver_rva, reinterpret_cast<void*>(&enter_driver<0>), &original_driver[0]) &&
-        api.HookCall(mod_id, 0x907445, driver_rva, reinterpret_cast<void*>(&enter_driver<1>), &original_driver[1]) &&
-        api.HookCall(mod_id, 0x9075CE, driver_rva, reinterpret_cast<void*>(&enter_driver<2>), &original_driver[2]) &&
-        api.HookCall(mod_id, 0x9075DB, driver_rva, reinterpret_cast<void*>(&enter_driver<3>), &original_driver[3]) &&
-        api.HookCall(mod_id, 0x11FC77B, passenger_rva, reinterpret_cast<void*>(&enter_passenger), &original_passenger) &&
-        api.HookCall(mod_id, 0x9071F0, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<0>), &original_candidate[0]) &&
-        api.HookCall(mod_id, 0x9074B0, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<1>), &original_candidate[1]) &&
-        api.HookCall(mod_id, 0x907587, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<2>), &original_candidate[2]) &&
-        api.HookCall(mod_id, 0x1161A9C, timed_entry_rva, reinterpret_cast<void*>(&advance_timed_entry), &original_timed_entry);
+    installed = api.HookCall(mod_id, 0x124CE67, driver_rva, reinterpret_cast<void*>(&enter_driver<0>), &original_driver[0]) &&
+        api.HookCall(mod_id, 0x968510, driver_rva, reinterpret_cast<void*>(&enter_driver<1>), &original_driver[1]) &&
+        api.HookCall(mod_id, 0x968409, driver_rva, reinterpret_cast<void*>(&enter_driver<2>), &original_driver[2]) &&
+        api.HookCall(mod_id, 0x9684F9, driver_rva, reinterpret_cast<void*>(&enter_driver<3>), &original_driver[3]) &&
+        api.HookCall(mod_id, 0x9685C1, driver_rva, reinterpret_cast<void*>(&enter_driver<4>), &original_driver[4]) &&
+        api.HookCall(mod_id, 0x124CE8B, passenger_rva, reinterpret_cast<void*>(&enter_passenger), &original_passenger) &&
+        api.HookCall(mod_id, 0x968246, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<0>), &original_candidate[0]) &&
+        api.HookCall(mod_id, 0x9684C3, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<1>), &original_candidate[1]) &&
+        api.HookCall(mod_id, 0x968587, cycle_candidate_rva, reinterpret_cast<void*>(&cycle_candidate<2>), &original_candidate[2]) &&
+        api.HookCall(mod_id, 0x11B53F5, timed_entry_rva, reinterpret_cast<void*>(&advance_timed_entry), &original_timed_entry);
     return installed;
 }
 } // namespace entry

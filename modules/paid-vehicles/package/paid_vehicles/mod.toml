@@ -1,8 +1,8 @@
 name = "Paid Vehicles"
-version = "0.3.13"
-description = "Buy and dispatch equipment and sell owned vehicles at the Forward Station."
-loader = "4.0.1"
-game = ["25c710534b58"]
+version = "0.4.18"
+description = "Buy and dispatch equipment and sell owned vehicles at the Forward Station. Gameplay requires Save Manager 0.1.13."
+loader = "4.1.1"
+game = ["8bc760ee0dcf"]
 events = ["frame"]
 
 [[setting]]
@@ -33,4 +33,4 @@ help = "Show the Paid Vehicles catalogs in the Forward Station Shop. Requires re
 [[setting]]
 name = "vehicle ownership"
 default = "on"
-help = "Use Paid Vehicles ownership for single-player dispatch and honor each map's vehicle entry setting."
+help = "Use personal fleets for dispatch and owner-only multiplayer returns."

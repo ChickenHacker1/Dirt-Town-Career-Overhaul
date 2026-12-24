@@ -1,6 +1,8 @@
 #include <windows.h>
 #include "modloader.h"
 #include "ownership.hpp"
+#include "../save-manager/package/save_manager/save_manager_api.h"
+#include <memory>
 #include "new_save.hpp"
 #include "linked_runs.hpp"
 #include "framework/release_features.hpp"
@@ -25,25 +27,42 @@
 #include <utility>
 #include <vector>
 
+static bool set_units(uintptr_t, std::string_view, unsigned);
+
 namespace {
 using framework::LogLevel;
 using native_build::online_offset;
 constexpr char mod_id[] = "paid_vehicles";
-constexpr uintptr_t native_owned_offset = 0x10F88;
-constexpr uintptr_t money_offset = 0x10FE8;
-constexpr uintptr_t loaded_strings_offset = 0x3A8;
-constexpr uintptr_t collected_strings_offset = 0x3C8;
-constexpr uint32_t find_rva = 0xCAB3D0;
-constexpr uint32_t insert_rva = 0xCB2E10;
-constexpr uint32_t append_rva = 0x1BBBA00;
-constexpr uint32_t destroy_string_rva = 0x1BC7B70;
-constexpr uint32_t delete_rva = 0x1C0E7A0;
-constexpr uint32_t station_return_refusal_rva = 0x1050CA0;
-constexpr uint8_t station_return_refusal_prologue[]{0x53,0x48,0x83,0xec,0x30,0x48,0x8b,0x81,0x18,0x51,0x01,0x00,0x89,0xd3};
-constexpr uint32_t saved_spawn_rva = 0x104FFF0;
-constexpr uint8_t saved_spawn_prologue[]{0x48,0x8b,0x81,0x30,0x5b,0x01,0x00,0x48,0x81,0xc1,0x28,0x5b,0x01,0x00};
-constexpr uint32_t vehicle_player_rva = 0xCE9BC0;
-constexpr uint8_t vehicle_player_prologue[]{0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x40,0x48,0x89,0xcf};
+constexpr uintptr_t native_owned_offset = 0x11470;
+constexpr uintptr_t money_offset = 0x114D0;
+constexpr uint32_t find_rva = 0xD01150;
+constexpr uint32_t insert_rva = 0xD06990;
+constexpr uint32_t destroy_string_rva = 0x1CB3910;
+constexpr uint32_t delete_rva = 0x1CFA990;
+constexpr uint32_t fitted_slot_rva = 0xD50D70;
+constexpr uint8_t fitted_slot_prologue[]{0x48,0x83,0xec,0x38,0x49,0x89,0xc9,0x85,0xd2,0x0f,0x88,0x10,0x01,0x00,0x00,0x89,0xd2};
+int32_t (*fitted_slot)(uintptr_t, int32_t);
+constexpr uint32_t excavator_body_rva = 0xD0E8E0;
+constexpr uint8_t excavator_body_prologue[]{0x57,0x56,0x53,0x48,0x8b,0x81,0xb0,0x1d,0x01,0x00,0x4c,0x8b,0x48,0x08};
+uintptr_t (*excavator_body)(uintptr_t, uintptr_t);
+constexpr uint32_t rotator_rva = 0x2F0D70;
+constexpr uint8_t rotator_prologue[]{0x31,0xc0,0x80,0xb9,0xa9,0x15,0x00,0x00,0x00,0x74,0x07,0x48,0x8b,0x81,0xb0,0x15,0x00,0x00,0xc3};
+uintptr_t (*rotator)(uintptr_t);
+constexpr uint32_t rotator_refusal_rva = 0xD2EFA0;
+constexpr uint8_t rotator_refusal_prologue[]{0x48,0x83,0xec,0x38,0xc5,0xfa,0x10,0x82,0xdc,0x06,0x00,0x00};
+const char* (*rotator_refusal)(uintptr_t, uintptr_t);
+constexpr uint32_t set_rotator_rva = 0x2F1820;
+constexpr uint8_t set_rotator_prologue[]{0x41,0x56,0x55,0x57,0x56,0x53,0x48,0x81,0xec,0x80,0x01,0x00,0x00};
+void (*set_rotator)(uintptr_t, uintptr_t, bool);
+constexpr uint32_t station_return_refusal_rva = 0x109D710;
+constexpr uint8_t station_return_refusal_prologue[]{0x53,0x48,0x83,0xec,0x30,0x89,0xd3,0x45,0x89,0xc1,0x4c,0x3b,0x89,0x68,0x57,0x01,0x00};
+constexpr uint32_t saved_spawn_rva = 0x109CAF0;
+constexpr uint8_t saved_spawn_prologue[]{0x48,0x8b,0x81,0x40,0x62,0x01,0x00,0x48,0x81,0xc1,0x38,0x62,0x01,0x00};
+constexpr uintptr_t owner_type_offset = 0x15EB0;
+constexpr uint32_t owner_root_rva = 0xD49AD0;
+constexpr uint8_t owner_root_prologue[]{0x57,0x56,0x53,0x48,0x83,0xec,0x40,0x48,0x89,0xcb,0x48,0x89,0xd6};
+constexpr uint32_t vehicle_player_rva = 0xD49D50;
+constexpr uint8_t vehicle_player_prologue[]{0x55,0x57,0x56,0x53,0x48,0x83,0xec,0x48,0x48,0x89,0xce,0x48,0x89,0xd7};
 constexpr uintptr_t tree_header_offset = 0x08;
 constexpr uintptr_t tree_first_offset = 0x18;
 constexpr uintptr_t tree_last_offset = 0x20;
@@ -56,6 +75,7 @@ constexpr std::string_view profile_prefix = "paid_vehicles:profile1:";
 constexpr std::string_view group_prefix = "paid_vehicles:group1:";
 constexpr std::string_view deployment_prefix = "paid_vehicles:deploy1:";
 constexpr std::string_view sale_prefix = "paid_vehicles:sold1:";
+constexpr std::string_view placement_prefix = "paid_vehicles:placed1:";
 constexpr std::string_view snapshot_prefix = "paid_vehicles:deployed1:";
 // This fleet lives in the terrain record. A separate key keeps it independent of
 // the map path and distinct from the profile/map keys used by older saves.
@@ -69,40 +89,38 @@ struct NativeString {
 };
 static_assert(sizeof(NativeString) == 0x20);
 
-struct NativeRange {
-    uintptr_t first, end, capacity;
+// The station delivers one of these to the local requester. A general
+// removal broadcast (including F10 cleanup) bypasses both receipt calls.
+struct StationReceipt {
+    uint8_t kind;
+    NativeString model;
+    int32_t slot;
+    NativeString error;
 };
-static_assert(sizeof(NativeRange) == 0x18);
+static_assert(offsetof(StationReceipt, model) == 0x08 && offsetof(StationReceipt, slot) == 0x28 &&
+              offsetof(StationReceipt, error) == 0x30 && sizeof(StationReceipt) == 0x50);
+void* original_receipt[2]{};
+bool receipt_ready[2]{};
+bool sale_polling{};
 
 using FindOwned = uintptr_t (*)(uintptr_t, const char*, size_t);
 using InsertString = void (*)(uintptr_t, const NativeString*);
 using DestroyString = void (*)(uintptr_t);
 using DeleteAllocation = void (*)(uintptr_t, size_t);
-using Run = int (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
-                    uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
-                    uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-using Apply = void (*)(uintptr_t, uintptr_t, uintptr_t, float, uintptr_t);
-using Collect = bool (*)(uintptr_t, uintptr_t, uintptr_t);
-using LoadSite = void (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-using FinishProfile = uintptr_t (*)(uintptr_t);
 using TreeNeighbor = uintptr_t (*)(uintptr_t);
 using UnlinkNode = uintptr_t (*)(uintptr_t, uintptr_t);
 
 FindOwned find_native;
-InsertString insert_native, append_native;
+InsertString insert_native;
 DestroyString destroy_native_string;
 DeleteAllocation delete_native;
-void* original_run;
-void* original_apply;
-void* original_collect[2];
-void* original_site_load;
-void* original_finish_profile;
 TreeNeighbor next_node, previous_node;
 UnlinkNode unlink_node;
 const char* (*station_return_refusal)(uintptr_t, uint32_t, uint32_t);
 bool (*remove_sold_vehicle)(uintptr_t, uint32_t);
 uintptr_t (*read_deployed_model)(uintptr_t, size_t);
 bool (*is_saved_spawn)(uintptr_t, size_t);
+size_t (*owner_root)(uintptr_t, size_t);
 int32_t (*vehicle_player)(uintptr_t, size_t);
 std::atomic<bool> save_ready{false}, ready{false};
 
@@ -119,15 +137,45 @@ struct ObservedVehicle {
     bool stale;
 };
 
+enum class ReturnState { requested, submitted, confirmed, rejected };
+
+struct PendingSale {
+    std::string model;
+    uint32_t slot, player;
+    uintptr_t machine;
+    unsigned owned, deployed;
+    int price;
+    int64_t cents;
+    uint64_t deadline;
+    ReturnState state = ReturnState::requested;
+};
+
+using ProfileFleet = std::map<std::string, unsigned, std::less<>>;
+const SMApi* save_api = nullptr;
+const SMApiWithLaunch* launch_api = nullptr;
+decltype(SMApiWithWallet::wallet_scope) wallet_scope = nullptr;
+decltype(SMApiWithSite::fail_site) report_fleet_failure = nullptr;
+decltype(MLApi::Toast) fleet_toast = nullptr;
 struct Session {
-    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> owned;
+    std::string manager_id;
+    uint32_t role = SM_UNKNOWN;
+    bool suspended = false, opened = false, initializing = false;
+    std::optional<ProfileFleet> inventory;
+    bool isolated_ledger = false;
+    uint64_t revision = 0;
+    std::optional<PendingSale> sale;
+    std::map<std::string, std::map<std::string, unsigned, std::less<>>, std::less<>> owned;
     std::optional<std::string> scope;
     std::filesystem::path map;
     std::string group;
     std::optional<linked_runs::Run> run;
+    // A model entitlement alone cannot identify a discovered map vehicle.
+    std::map<uint32_t, std::string> placements;
+    bool placements_known = false;
     bool native_launch = false;
     bool resumed = false;
     bool profile_loaded = false;
+    bool guest_profile = false;
     bool profile_fleet_initialized = false;
     bool group_initialized = false;
     bool deployments_loaded = false;
@@ -147,6 +195,7 @@ struct Session {
     int resale_percentage = default_resale_percentage;
     VehicleEntrySession entry;
     uintptr_t gameplay_site = 0;
+    bool gameplay_online = false;
     uint64_t token = 0;
 };
 thread_local Session* session;
@@ -159,17 +208,6 @@ bool valid_id(std::string_view id) {
 
 bool single_player(uintptr_t site) {
     return site && !*reinterpret_cast<const uint8_t*>(site + online_offset);
-}
-
-bool paid_record(std::string_view text) {
-    return text.substr(0, prefix.size()) == prefix || text.substr(0, map_prefix.size()) == map_prefix ||
-           text.substr(0, profile_prefix.size()) == profile_prefix ||
-           text.substr(0, group_prefix.size()) == group_prefix ||
-           text.substr(0, deployment_prefix.size()) == deployment_prefix ||
-           text.substr(0, sale_prefix.size()) == sale_prefix ||
-           text.substr(0, snapshot_prefix.size()) == snapshot_prefix ||
-           text.substr(0, vehicle_settings_prefix.size()) == vehicle_settings_prefix ||
-           text.substr(0, linked_runs::record_prefix.size()) == linked_runs::record_prefix;
 }
 
 const std::string& fleet_scope() {
@@ -195,16 +233,7 @@ bool deployment_revision(std::string_view field, uint64_t& revision) {
     return result.ec == std::errc{} && result.ptr == end && revision != 0;
 }
 
-bool restore_deployment(std::string_view text) {
-    text.remove_prefix(snapshot_prefix.size());
-    const auto group = take_field(text);
-    const auto model = take_field(text);
-    uint64_t revision;
-    if (!valid_ownership_group(group) || !valid_id(model) || !deployment_revision(text, revision)) return false;
-    return session->saved_deployments.emplace(std::string(group) + ':' + std::string(model), revision).second;
-}
-
-bool restore_entitlement(std::string_view text) {
+bool restore_entitlement(Session& target, std::string_view text) {
     std::string_view scope;
     if (text.substr(0, map_prefix.size()) == map_prefix) {
         text.remove_prefix(map_prefix.size());
@@ -216,9 +245,18 @@ bool restore_entitlement(std::string_view text) {
     } else {
         text.remove_prefix(prefix.size());
     }
+    // A legacy entitlement without a quantity represents exactly one unit.
+    unsigned units = 1;
+    if (const auto pos = text.find(':'); pos != text.npos) {
+        if (scope.empty()) return false;
+        const auto end = text.data() + text.size();
+        const auto parsed = std::from_chars(text.data() + pos + 1, end, units);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || units > max_vehicle_units) return false;
+        text = text.substr(0, pos);
+    }
     if (!valid_id(text)) return false;
-    session->owned[std::string(scope)].emplace(text);
-    return true;
+    const auto entry = target.owned[std::string(scope)].emplace(text, units);
+    return entry.second || entry.first->second == units;
 }
 
 std::string map_ownership_scope(const std::filesystem::path& map) {
@@ -275,175 +313,19 @@ bool prepare_ownership_scope(uintptr_t site) {
     }
 }
 
-size_t record_count(NativeRange range) {
-    if (range.end < range.first || range.capacity < range.end ||
-        (range.end - range.first) % sizeof(NativeString) != 0 ||
-        (range.end - range.first) / sizeof(NativeString) > 65'536)
-        throw std::runtime_error("Invalid game save string range");
-    return (range.end - range.first) / sizeof(NativeString);
+bool restore_placement(Session& target, std::string_view field) {
+    target.placements_known = true;
+    if (field == "-") return true;
+    const auto sep = field.find(':');
+    if (sep == field.npos || !valid_id(field.substr(sep + 1))) return false;
+    uint32_t slot;
+    const auto end = field.data() + sep;
+    const auto result = std::from_chars(field.data(), end, slot);
+    return result.ec == std::errc{} && result.ptr == end && slot <= INT32_MAX &&
+           target.placements.emplace(slot, field.substr(sep + 1)).second;
 }
 
-struct RestoreRange {
-    NativeRange& range;
-    NativeRange original;
-    ~RestoreRange() { range = original; }
-};
-
-struct OwnedRange {
-    NativeRange range{};
-    ~OwnedRange() {
-        for (auto row = range.first; row < range.end; row += sizeof(NativeString))
-            destroy_native_string(row);
-        if (range.first) delete_native(range.first, range.capacity - range.first);
-    }
-    void append(const NativeString& row) { append_native(reinterpret_cast<uintptr_t>(&range), &row); }
-};
-
-int run_site(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f,
-             uintptr_t g, uintptr_t h, uintptr_t i, uintptr_t j, uintptr_t k, uintptr_t l,
-             uintptr_t m, uintptr_t n, uintptr_t o, uintptr_t p, uintptr_t q) {
-    if (!save_ready || session)
-        return reinterpret_cast<Run>(original_run)(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q);
-    Session current;
-    current.native_launch = true;
-    session = &current;
-    struct ResetSession { ~ResetSession() { session = nullptr; } } reset;
-    return reinterpret_cast<Run>(original_run)(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q);
-}
-
-void apply_saved(uintptr_t site, uintptr_t state, uintptr_t overlay, float scale, uintptr_t origin) {
-    const auto apply = reinterpret_cast<Apply>(original_apply);
-    if (!session || !single_player(site)) {
-        apply(site, state, overlay, scale, origin);
-        return;
-    }
-
-    const bool native_launch = session->native_launch;
-    auto fresh_settings = session->fresh_settings ? std::move(session->save_settings) : std::nullopt;
-    auto starting_equipment = std::move(session->starting_equipment);
-    *session = {};
-    session->native_launch = native_launch;
-    session->resumed = !fresh_settings;
-    session->site = site;
-    session->starting_fleet_initialized = !fresh_settings;
-    session->fresh_settings = fresh_settings.has_value();
-    session->save_settings = std::move(fresh_settings);
-    if (session->fresh_settings) session->starting_equipment = std::move(starting_equipment);
-    auto& range = *reinterpret_cast<NativeRange*>(state + loaded_strings_offset);
-    std::vector<NativeString> game_rows;
-    bool filtered = false;
-    try {
-        const auto count = record_count(range);
-        game_rows.reserve(count);
-        const auto* rows = reinterpret_cast<const NativeString*>(range.first);
-        for (size_t i = 0; i < count; ++i) {
-            const std::string_view text(rows[i].data, rows[i].size);
-            if (!paid_record(text)) {
-                game_rows.push_back(rows[i]);
-                continue;
-            }
-            if (session->fresh_settings) continue;
-            // A terrain snapshot must never replace current profile ownership.
-            if (text.substr(0, vehicle_settings_prefix.size()) == vehicle_settings_prefix) {
-                if (auto settings = decode_vehicle_settings(text); settings && !session->save_settings)
-                    session->save_settings = std::move(settings);
-                else session->restore_failed = true;
-            } else if (text.substr(0, snapshot_prefix.size()) == snapshot_prefix) {
-                if constexpr (framework::release_features::linked_maps) {
-                    if (!restore_deployment(text)) session->restore_failed = true;
-                } else session->deferred_linked_records.emplace_back(text);
-            } else if (text.substr(0, linked_runs::record_prefix.size()) == linked_runs::record_prefix) {
-                if constexpr (framework::release_features::linked_maps) {
-                    if (auto run = linked_runs::decode(text); run && !session->run) session->run = std::move(run);
-                    else session->restore_failed = true;
-                } else session->deferred_linked_records.emplace_back(text);
-            } else if (text.substr(0, profile_prefix.size()) != profile_prefix &&
-                       text.substr(0, group_prefix.size()) != group_prefix &&
-                       text.substr(0, deployment_prefix.size()) != deployment_prefix &&
-                       text.substr(0, sale_prefix.size()) != sale_prefix && !restore_entitlement(text))
-                session->restore_failed = true;
-        }
-        filtered = game_rows.size() != count;
-        if (session->restore_failed)
-            framework::log(LogLevel::error, "ownership", "Invalid Paid Vehicles ownership record");
-    } catch (const std::exception& error) {
-        session->restore_failed = true;
-        framework::log(LogLevel::error, "ownership", "Unable to read saved equipment: %s", error.what());
-    }
-
-    // The stock apply path merges this list into the profile class tree.
-    // Other save hooks can borrow this range again while the original runs.
-    if (!filtered) {
-        apply(site, state, overlay, scale, origin);
-        return;
-    }
-    const RestoreRange restore{range, range};
-    const auto start = reinterpret_cast<uintptr_t>(game_rows.data());
-    const auto end = start + game_rows.size() * sizeof(NativeString);
-    range = {start, end, end};
-    apply(site, state, overlay, scale, origin);
-}
-
-template<size_t index>
-bool collect_saved(uintptr_t site, uintptr_t path, uintptr_t state) {
-    const bool result = reinterpret_cast<Collect>(original_collect[index])(site, path, state);
-    if (!result || !session || !single_player(site)) return result;
-    if (session->restore_failed) return false;
-
-    try {
-        auto& range = *reinterpret_cast<NativeRange*>(state + collected_strings_offset);
-        const auto count = record_count(range);
-        const auto* rows = reinterpret_cast<const NativeString*>(range.first);
-        // An earlier version could put these entitlements in the native player profile.
-        // Leave those profile records intact and keep them out of new terrain saves.
-        OwnedRange filtered;
-        bool has_profile_records = false;
-        for (size_t i = 0; i < count && !has_profile_records; ++i)
-            has_profile_records = paid_record({rows[i].data, rows[i].size});
-        if (has_profile_records) {
-            for (size_t i = 0; i < count; ++i)
-                if (!paid_record({rows[i].data, rows[i].size})) filtered.append(rows[i]);
-            std::swap(filtered.range, range);
-        }
-
-        if (session->site && session->site != site) return true;
-        if (session->save_settings) {
-            const auto text = encode_vehicle_settings(*session->save_settings);
-            const NativeString row{text.data(), text.size(), {}};
-            append_native(reinterpret_cast<uintptr_t>(&range), &row);
-        }
-        for (const auto& [scope, equipment] : session->owned) {
-            const auto record_prefix = scope.empty() ? std::string(prefix) : std::string(map_prefix) + scope + ':';
-            for (const auto& id : equipment) {
-                const auto key = record_prefix + id;
-                const NativeString row{key.data(), key.size(), {}};
-                append_native(reinterpret_cast<uintptr_t>(&range), &row);
-            }
-        }
-        for (const auto& [key, revision] : session->saved_deployments) {
-            if (!revision) continue;
-            const auto text = std::string(snapshot_prefix) + key + ':' + std::to_string(revision);
-            const NativeString row{text.data(), text.size(), {}};
-            append_native(reinterpret_cast<uintptr_t>(&range), &row);
-        }
-        if constexpr (framework::release_features::linked_maps) {
-            if (session->run) {
-                const auto text = linked_runs::encode(*session->run);
-                const NativeString row{text.data(), text.size(), {}};
-                append_native(reinterpret_cast<uintptr_t>(&range), &row);
-            }
-        } else {
-            for (const auto& text : session->deferred_linked_records) {
-                const NativeString row{text.data(), text.size(), {}};
-                append_native(reinterpret_cast<uintptr_t>(&range), &row);
-            }
-        }
-        return true;
-    } catch (const std::exception& error) {
-        framework::log(LogLevel::error, "ownership", "Save stopped to preserve equipment: %s", error.what());
-        return false;
-    }
-}
+#include "fleet_checkpoint.inl"
 
 uintptr_t class_node(uintptr_t set, const char* text, size_t size) {
     const auto found = find_native(set, text, size);
@@ -459,76 +341,17 @@ bool ensure_class(uintptr_t set, std::string_view key) {
 
 enum class ProfileOwnership { missing, unowned, owned, invalid };
 
-std::string profile_record(std::string_view id, bool owned) {
-    auto key = session->group.empty() ? std::string(profile_prefix) : std::string(group_prefix) + fleet_scope() + ':';
-    key += id;
-    key += owned ? ":1" : ":0";
-    return key;
-}
-
-ProfileOwnership profile_ownership(uintptr_t site, std::string_view id) {
-    const auto set = site + native_owned_offset;
-    auto key = profile_record(id, true);
-    const auto owned = class_node(set, key.data(), key.size());
-    key.back() = '0';
-    const auto unowned = class_node(set, key.data(), key.size());
-    if (owned && unowned) return ProfileOwnership::invalid;
-    if (owned) return ProfileOwnership::owned;
-    return unowned ? ProfileOwnership::unowned : ProfileOwnership::missing;
-}
-
-bool has_legacy_ordinary_ownership(std::string_view id) {
-    const auto fleet = session->owned.find("");
-    return fleet != session->owned.end() && fleet->second.count(id) != 0;
-}
+// Legacy profile keys encode 0..20 in one character.
+constexpr std::string_view quantity_digits = "0123456789ABCDEFGHIJK";
+static_assert(quantity_digits.size() == max_vehicle_units + 1);
+void remove_class(uintptr_t set, uintptr_t node);
+#include "profile_fleet.inl"
 
 void remove_class(uintptr_t set, uintptr_t node) {
     const auto removed = unlink_node(node, set + tree_header_offset);
     destroy_native_string(removed + node_string_offset);
     delete_native(removed, class_node_size);
     --*reinterpret_cast<size_t*>(set + tree_size_offset);
-}
-
-bool set_profile_vehicle_owned(uintptr_t site, std::string_view id, bool owned) {
-    const auto set = site + native_owned_offset;
-    const auto desired = profile_record(id, owned);
-    auto old = desired;
-    old.back() = owned ? '0' : '1';
-    const auto existing = class_node(set, old.data(), old.size());
-    if (class_node(set, desired.data(), desired.size())) return !existing;
-
-    // A sale leaves an unowned record so an old terrain save cannot grant the item again.
-    char* state = nullptr;
-    if (existing) {
-        const auto& name = *reinterpret_cast<const NativeString*>(existing + node_string_offset);
-        const auto node_key = [](uintptr_t node) {
-            const auto& key = *reinterpret_cast<const NativeString*>(node + node_string_offset);
-            return std::string_view(key.data, key.size);
-        };
-        const auto first = *reinterpret_cast<const uintptr_t*>(set + tree_first_offset);
-        const auto last = *reinterpret_cast<const uintptr_t*>(set + tree_last_offset);
-        if ((existing != first && node_key(previous_node(existing)) >= desired) ||
-            (existing != last && node_key(next_node(existing)) <= desired)) return false;
-        state = const_cast<char*>(name.data) + name.size - 1;
-    }
-
-    uintptr_t added_class = 0;
-    const std::string plain(id);
-    try {
-        if (owned && !class_node(set, plain.data(), plain.size())) {
-            const NativeString row{plain.data(), plain.size(), {}};
-            insert_native(set, &row);
-            added_class = class_node(set, plain.data(), plain.size());
-            if (!added_class) return false;
-        }
-        if (state) {
-            *state = desired.back();
-            return true;
-        }
-        if (ensure_class(set, desired)) return true;
-    } catch (const std::exception&) {}
-    if (added_class) remove_class(set, added_class);
-    return false;
 }
 
 bool load_group_deployments(uintptr_t site) {
@@ -697,7 +520,6 @@ bool grant_starting_item(uintptr_t site, std::string_view id) {
     if (session->scope->empty() || !session->group.empty()) {
         const auto status = profile_ownership(site, id);
         if (status != ProfileOwnership::missing) return status == ProfileOwnership::owned;
-        if (session->scope->empty() && has_legacy_ordinary_ownership(id)) return true;
     } else if (owns_vehicle(site, id)) {
         return true;
     }
@@ -719,7 +541,26 @@ void grant_starter_loadout(uintptr_t site, std::string_view model, std::string_v
 }
 
 void grant_starting_fleet(uintptr_t site) {
-    if (session->starting_fleet_initialized || session->fresh_settings) return;
+    if (session->fresh_settings) return;
+    if (session->starting_fleet_initialized) {
+        // Old saves did not identify discoveries. Only adopt explicit map
+        // starters with an existing entitlement. Never grant on resume.
+        if (!session->native_launch || !session->resumed || session->placements_known) return;
+        session->placements_known = true;
+        const auto roster = native_machines::roster(site);
+        const auto models = native_machines::models(site);
+        for (uint32_t slot = 0; slot < roster.size() && slot <= INT32_MAX; ++slot) {
+            const auto metadata = models.at(slot);
+            if (!roster.at(slot) || native_machines::loadout_machine(site, slot) || !native_machines::starts_owned(metadata) ||
+                (is_saved_spawn && is_saved_spawn(site, slot))) continue;
+            const auto id = native_machines::model_id(metadata, max_id);
+            if (station_equipment_kind(id) == EquipmentKind::vehicle && owns_vehicle(site, id))
+                session->placements.emplace(slot, id);
+        }
+        return;
+    }
+    session->placements_known = true;
+    std::map<std::string, unsigned, std::less<>> starters;
     session->starting_fleet_initialized = true;
 
     const auto& selections = session->starting_equipment;
@@ -731,13 +572,25 @@ void grant_starting_fleet(uintptr_t site) {
     const auto models = native_machines::models(site);
     for (size_t slot = 0; slot < placed.size(); ++slot) {
         const auto metadata = models.at(slot);
-        if (!placed.at(slot) || !native_machines::starts_owned(metadata)) continue;
+        if (!placed.at(slot) || native_machines::loadout_machine(site, slot) ||
+            !native_machines::starts_owned(metadata)) continue;
         const auto id = native_machines::model_id(metadata, max_id);
-        if (omitted(id)) continue;
+        if (omitted(id) || !valid_id(id) || station_equipment_kind(id) != EquipmentKind::vehicle) continue;
+        // Only issue duplicate starter grants to a new fleet. Starting another
+        // site on a shared profile must not replace previously sold copies.
+        auto [starter, inserted] = starters.try_emplace(std::string(id), 0);
+        if (inserted && owns_vehicle(site, id)) starter->second = max_vehicle_units;
         const auto choice = native_machines::model_id(metadata + native_machines::placed_attachment_choice_offset, max_id);
         const auto fitted = native_machines::model_id(metadata + native_machines::placed_attachment_model_offset, max_id);
         const auto attachment = fitted.empty() ? authored_vehicle_attachment(id, choice) : fitted;
         grant_starter_loadout(site, id, omitted(attachment) ? std::string_view{} : attachment);
+        if (!owns_vehicle(site, id)) continue;
+        session->placements.emplace(static_cast<uint32_t>(slot), id);
+        if (starter->second >= max_vehicle_units) continue;
+        const auto quantity = ++starter->second;
+        if (quantity > 1 && session->group.empty() &&
+            !set_units(site, id, quantity))
+            framework::log(LogLevel::warning, "ownership", "Could not record duplicate starter vehicle");
     }
     for (const auto& [id, start_owned] : selections) {
         if (!start_owned || station_equipment_kind(id) == EquipmentKind::none ||
@@ -777,7 +630,8 @@ void initialize_group_fleet(uintptr_t site) {
     session->group_initialized = true;
     const auto fleet = session->owned.find(*session->scope);
     if (!session->run && fleet != session->owned.end()) {
-        for (const auto& id : fleet->second) {
+        for (const auto& [id, units] : fleet->second) {
+            if (!units) continue;
             if (profile_ownership(site, id) != ProfileOwnership::missing) continue;
             if (!set_vehicle_owned(site, id, true))
                 framework::log(LogLevel::error, "ownership", "Unable to import map-owned vehicle %s into its group", id.c_str());
@@ -790,50 +644,22 @@ void initialize_group_fleet(uintptr_t site) {
 void initialize_ordinary_fleet(uintptr_t site) {
     if (session->profile_fleet_initialized) return;
     session->profile_fleet_initialized = true;
-    const auto legacy = session->owned.find("");
-    if (legacy != session->owned.end()) {
-        for (const auto& id : legacy->second) {
-            if (profile_ownership(site, id) == ProfileOwnership::missing && !set_vehicle_owned(site, id, true))
-                framework::log(LogLevel::warning, "ownership", "Could not import ordinary equipment %s", id.c_str());
-        }
-    }
     grant_starting_fleet(site);
 }
 
-uintptr_t finish_ownership_profile(uintptr_t path) {
-    const auto result = reinterpret_cast<FinishProfile>(original_finish_profile)(path);
-    if (session) session->profile_loaded = true;
-    return result;
-}
-
-void load_site_with_starting_fleet(uintptr_t site, uintptr_t settings, uintptr_t source, uintptr_t progress) {
-    if (ready && session && session->native_launch) {
-        if (auto selection = take_new_save_vehicle_settings()) {
-            session->save_settings = std::move(selection->settings);
-            session->starting_equipment = std::move(selection->starting_equipment);
-            session->fresh_settings = true;
-            session->site = site;
+template<bool guest>
+void station_receipt(uintptr_t site, const StationReceipt* receipt) {
+    if (session && session->site == site && fleet_session_active(site) && session->sale && receipt && receipt->kind == 1 &&
+        native_build::online(site) && native_build::guest(site) == guest && session->guest_profile == guest) {
+        auto& sale = *session->sale;
+        if (sale.state == ReturnState::submitted && sale.player == native_machines::local_player(site)) {
+            const bool matched = GetTickCount64() < sale.deadline && !receipt->error.size &&
+                receipt->slot >= 0 && static_cast<uint32_t>(receipt->slot) == sale.slot &&
+                receipt->model.data && std::string_view(receipt->model.data, receipt->model.size) == sale.model;
+            sale.state = matched ? ReturnState::confirmed : ReturnState::rejected;
         }
     }
-    reinterpret_cast<LoadSite>(original_site_load)(site, settings, source, progress);
-    if (session) session->fresh_settings = false;
-    // Group starting vehicles are granted after the native profile has loaded.
-    if (single_player(site) && !*reinterpret_cast<const uint8_t*>(site + native_build::editor_mode_offset) &&
-        !*reinterpret_cast<const uint8_t*>(site + native_build::read_only_world_offset)) {
-        if constexpr (framework::release_features::linked_maps) {
-            if (ready && session && session->native_launch && !session->resumed && !session->run &&
-                !session->restore_failed && prepare_ownership_scope(site) && !session->group.empty()) {
-                try {
-                    session->run = linked_runs::take_pending(session->map, session->group);
-                    if (!session->run) session->run = linked_runs::create(session->map, session->group);
-                } catch (const std::exception& error) {
-                    session->restore_failed = true;
-                    framework::log(LogLevel::error, "ownership", "Could not create a linked save: %s", error.what());
-                }
-            }
-        }
-        if (ownership_active(site)) grant_starting_fleet(site);
-    }
+    reinterpret_cast<void (*)(uintptr_t, const StationReceipt*)>(original_receipt[guest])(site, receipt);
 }
 
 double* active_balance(uintptr_t site) {
@@ -857,14 +683,13 @@ double* active_balance(uintptr_t site) {
 
 bool initialize_ownership(const MLApi& api) {
     if (!native_build::supported(api)) return false;
+    fleet_toast = api.Toast;
     constexpr uint8_t find_prologue[]{0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xEC,0x28};
     constexpr uint8_t insert_prologue[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83,0xEC,0x28};
-    constexpr uint8_t append_prologue[]{0x41,0x57,0x41,0x56,0x57,0x56,0x53,0x48,0x83,0xec,0x30,0x48,0x8b,0x71,0x08};
     constexpr uint8_t destroy_prologue[]{0x48,0x8b,0x01,0x48,0x83,0xc1,0x10,0x48,0x39,0xc8,0x74,0x0c};
     constexpr uint8_t delete_prologue[]{0xe9,0xdb,0xff,0xff,0xff};
     if (std::memcmp(api.game + find_rva, find_prologue, sizeof find_prologue) != 0 ||
         std::memcmp(api.game + insert_rva, insert_prologue, sizeof insert_prologue) != 0 ||
-        std::memcmp(api.game + append_rva, append_prologue, sizeof append_prologue) != 0 ||
         std::memcmp(api.game + destroy_string_rva, destroy_prologue, sizeof destroy_prologue) != 0 ||
         std::memcmp(api.game + delete_rva, delete_prologue, sizeof delete_prologue) != 0) {
         framework::log(LogLevel::error, "ownership", "Native save ownership signature changed");
@@ -872,7 +697,6 @@ bool initialize_ownership(const MLApi& api) {
     }
     find_native = reinterpret_cast<FindOwned>(api.game + find_rva);
     insert_native = reinterpret_cast<InsertString>(api.game + insert_rva);
-    append_native = reinterpret_cast<InsertString>(api.game + append_rva);
     destroy_native_string = reinterpret_cast<DestroyString>(api.game + destroy_string_rva);
     delete_native = reinterpret_cast<DeleteAllocation>(api.game + delete_rva);
     using native_machines::placed_model_rva;
@@ -890,94 +714,124 @@ bool initialize_ownership(const MLApi& api) {
     } else {
         framework::log(LogLevel::error, "ownership", "Native Station return signature changed");
     }
-    if constexpr (framework::release_features::linked_maps) {
-        if (std::memcmp(api.game + saved_spawn_rva, saved_spawn_prologue, sizeof saved_spawn_prologue) == 0 &&
-            std::memcmp(api.game + vehicle_player_rva, vehicle_player_prologue, sizeof vehicle_player_prologue) == 0) {
-            is_saved_spawn = reinterpret_cast<decltype(is_saved_spawn)>(api.game + saved_spawn_rva);
-            vehicle_player = reinterpret_cast<decltype(vehicle_player)>(api.game + vehicle_player_rva);
-        } else framework::log(LogLevel::error, "ownership", "Linked vehicle deployment signatures changed");
+    if (std::memcmp(api.game + saved_spawn_rva, saved_spawn_prologue, sizeof saved_spawn_prologue) ||
+        std::memcmp(api.game + fitted_slot_rva, fitted_slot_prologue, sizeof fitted_slot_prologue) ||
+        std::memcmp(api.game + excavator_body_rva, excavator_body_prologue, sizeof excavator_body_prologue) ||
+        std::memcmp(api.game + rotator_rva, rotator_prologue, sizeof rotator_prologue) ||
+        std::memcmp(api.game + rotator_refusal_rva, rotator_refusal_prologue, sizeof rotator_refusal_prologue) ||
+        std::memcmp(api.game + set_rotator_rva, set_rotator_prologue, sizeof set_rotator_prologue) ||
+        std::memcmp(api.game + owner_root_rva, owner_root_prologue, sizeof owner_root_prologue) ||
+        std::memcmp(api.game + vehicle_player_rva, vehicle_player_prologue, sizeof vehicle_player_prologue)) {
+        framework::log(LogLevel::error, "ownership", "Station ownership or attachment bindings changed");
+        return false;
     }
-    save_ready = api.HookCall(mod_id, 0x930614, 0x909040, reinterpret_cast<void*>(&run_site), &original_run) &&
-        api.HookCall(mod_id, 0xF71224, 0x1092A30, reinterpret_cast<void*>(&apply_saved), &original_apply) &&
-        api.HookCall(mod_id, 0x1090DCA, 0x108BBA0, reinterpret_cast<void*>(&collect_saved<0>), &original_collect[0]) &&
-        api.HookCall(mod_id, 0x10914A3, 0x108BBA0, reinterpret_cast<void*>(&collect_saved<1>), &original_collect[1]);
-    if (!save_ready) framework::log(LogLevel::error, "ownership", "A required save hook was rejected");
-    if (save_ready && !api.HookCall(mod_id, 0x9091DF, 0xF5D1B0,
-                                   reinterpret_cast<void*>(&load_site_with_starting_fleet), &original_site_load))
-        framework::log(LogLevel::error, "ownership", "Starting vehicle ownership hook was rejected");
+    fitted_slot = reinterpret_cast<decltype(fitted_slot)>(api.game + fitted_slot_rva);
+    excavator_body = reinterpret_cast<decltype(excavator_body)>(api.game + excavator_body_rva);
+    rotator = reinterpret_cast<decltype(rotator)>(api.game + rotator_rva);
+    rotator_refusal = reinterpret_cast<decltype(rotator_refusal)>(api.game + rotator_refusal_rva);
+    set_rotator = reinterpret_cast<decltype(set_rotator)>(api.game + set_rotator_rva);
+    owner_root = reinterpret_cast<decltype(owner_root)>(api.game + owner_root_rva);
+    vehicle_player = reinterpret_cast<decltype(vehicle_player)>(api.game + vehicle_player_rva);
+    is_saved_spawn = reinterpret_cast<decltype(is_saved_spawn)>(api.game + saved_spawn_rva);
     constexpr uint8_t next_node_prologue[]{0x48,0x8B,0x41,0x18,0x48,0x85,0xC0,0x74};
     constexpr uint8_t previous_node_prologue[]{0x8B,0x01,0x85,0xC0,0x75,0x0A,0x48,0x8B};
     constexpr uint8_t unlink_prologue[]{0x53,0x4C,0x8B,0x51,0x10,0x4C,0x8B,0x49,0x18,0x49,0x89,0xCB};
-    constexpr uint32_t next_node_rva = 0x1BFA140;
-    constexpr uint32_t previous_node_rva = 0x1BFA090;
-    constexpr uint32_t unlink_node_rva = 0x1C00EF0;
-    if (save_ready &&
-        std::memcmp(api.game + next_node_rva, next_node_prologue, sizeof next_node_prologue) == 0 &&
+    constexpr uint32_t next_node_rva = 0x1CE8170;
+    constexpr uint32_t previous_node_rva = 0x1CE80C0;
+    constexpr uint32_t unlink_node_rva = 0x1CECF50;
+    if (std::memcmp(api.game + next_node_rva, next_node_prologue, sizeof next_node_prologue) == 0 &&
         std::memcmp(api.game + previous_node_rva, previous_node_prologue, sizeof previous_node_prologue) == 0 &&
         std::memcmp(api.game + unlink_node_rva, unlink_prologue, sizeof unlink_prologue) == 0) {
         next_node = reinterpret_cast<TreeNeighbor>(api.game + next_node_rva);
         previous_node = reinterpret_cast<TreeNeighbor>(api.game + previous_node_rva);
         unlink_node = reinterpret_cast<UnlinkNode>(api.game + unlink_node_rva);
-        if (!api.HookCall(mod_id, 0x9095B1, 0xB0FCE0,
-                          reinterpret_cast<void*>(&finish_ownership_profile), &original_finish_profile))
-            framework::log(LogLevel::error, "ownership", "Equipment profile hook was rejected");
-    } else if (save_ready) {
+        save_ready = true;
+    } else {
         framework::log(LogLevel::error, "ownership", "Equipment profile signatures changed");
     }
     return save_ready;
 }
 
-void enable_ownership() {
+void set_sale_polling(bool available) { sale_polling = available; }
+
+void enable_ownership(const MLApi& api) {
+    receipt_ready[0] = api.HookCall(mod_id, 0x10A3572, 0xD553B0, reinterpret_cast<void*>(&station_receipt<false>), &original_receipt[0]);
+    receipt_ready[1] = api.HookCall(mod_id, 0xC26B81, 0xD553B0, reinterpret_cast<void*>(&station_receipt<true>), &original_receipt[1]);
+    if (!receipt_ready[0] || !receipt_ready[1])
+        framework::log(LogLevel::error, "ownership", "Deployed sales need station receipts (host=%d guest=%d)",
+                       receipt_ready[0], receipt_ready[1]);
     ready = true;
 }
 
-bool ownership_enabled() { return ready; }
+bool ownership_enabled() { return ready && managed_launch; }
 
-bool vehicle_save_settings_available() { return ready && original_site_load; }
+bool vehicle_save_settings_available() { return ready && save_ready; }
 
 const PriceTuning* saved_price_tuning(uintptr_t site) {
-    return session && session->site == site && !session->restore_failed && session->save_settings && single_player(site)
+    return session && session->site == site && fleet_session_active(site) && session->save_settings && !native_build::guest(site)
         ? &session->save_settings->tuning : nullptr;
 }
 
 bool ownership_active(uintptr_t site) {
-    if (!ready || !session || session->restore_failed || !single_player(site) ||
-        (session->site && session->site != site) || !prepare_ownership_scope(site)) return false;
-    if (session->group.empty() && !session->scope->empty()) return true;
-    if (!session->profile_loaded || *reinterpret_cast<const uint8_t*>(site + native_build::editor_mode_offset) ||
-        *reinterpret_cast<const uint8_t*>(site + native_build::read_only_world_offset)) return false;
-    if (session->group.empty()) initialize_ordinary_fleet(site);
-    else initialize_group_fleet(site);
-    return true;
+    if (!ready || !session || !site || !fleet_session_active(site) || (session->site && session->site != site) ||
+        *reinterpret_cast<const uint8_t*>(site + native_build::editor_mode_offset) ||
+        *reinterpret_cast<const uint8_t*>(site + native_build::read_only_world_offset) ||
+        (session->native_launch && !session->profile_loaded) ||
+        (native_build::online(site) && !session->profile_loaded) ||
+        session->guest_profile != native_build::guest(site) || !prepare_ownership_scope(site)) return false;
+    if (session->initializing) return true;
+    const bool shared = session->scope->empty();
+    if ((shared && !session->profile_loaded) || !load_inventory(site)) return false;
+    session->initializing = true;
+    struct Reset { ~Reset() { session->initializing = false; } } reset;
+    if (shared) initialize_ordinary_fleet(site);
+    else if (session->native_launch) grant_starting_fleet(site);
+    return !session->restore_failed;
 }
 
 void observe_vehicle_entry_site(uintptr_t site) {
-    if (session && !session->gameplay_site && !session->restore_failed && (!session->site || session->site == site) &&
-        single_player(site)) {
+    if (session && session->native_launch && site && !ownership_active(site)) return;
+    // F10 cleanup runs on the host. Vehicle entry overrides remain offline only.
+    if (session && site && !session->restore_failed && (!session->site || session->site == site) &&
+        !native_build::guest(site) && (!session->gameplay_site || session->gameplay_online != native_build::online(site))) {
         session->gameplay_site = site;
+        session->gameplay_online = native_build::online(site);
         session->token = ++next_gameplay_token;
     }
-    if (session && !session->entry.site && ownership_active(site)) session->entry.site = site;
+    if (session && !session->entry.site && single_player(site) && ownership_active(site)) session->entry.site = site;
 }
 
 uint64_t gameplay_session_token(uintptr_t site) {
-    return session && site && session->gameplay_site == site && !session->restore_failed && single_player(site)
+    return session && site && session->gameplay_site == site && fleet_session_active(site) &&
+        !native_build::guest(site) && session->gameplay_online == native_build::online(site)
         ? session->token : 0;
 }
 
+bool vehicle_sale_pending(uintptr_t site) {
+    return session && session->site == site && session->sale.has_value();
+}
+
 VehicleEntrySession* vehicle_entry_session(uintptr_t site) {
-    return session && site && session->entry.site == site && ownership_active(site) ? &session->entry : nullptr;
+    return session && site && session->entry.site == site && single_player(site) && ownership_active(site) ? &session->entry : nullptr;
+}
+
+unsigned owned_units(uintptr_t site, std::string_view id) {
+    if (!ownership_active(site) || !valid_id(id)) return 0;
+    const auto entry = session->inventory->find(id);
+    return entry == session->inventory->end() ? 0 : entry->second;
+}
+
+bool claimed_placement(uintptr_t site, uint32_t slot, std::string_view id) {
+    if (!session || site != session->site || native_build::guest(site) ||
+        native_machines::loadout_machine(site, slot)) return false;
+    const auto found = session->placements.find(slot);
+    return found != session->placements.end() && found->second == id &&
+           deployed_equipment_model(site, slot) == id && (!is_saved_spawn || !is_saved_spawn(site, slot)) &&
+           owns_vehicle(site, id);
 }
 
 bool owns_vehicle(uintptr_t site, std::string_view id) {
-    if (!ownership_active(site) || !valid_id(id)) return false;
-    if (session->scope->empty() || !session->group.empty()) {
-        const auto status = profile_ownership(site, id);
-        if (status != ProfileOwnership::missing || !session->group.empty()) return status == ProfileOwnership::owned;
-        return has_legacy_ordinary_ownership(id);
-    }
-    const auto fleet = session->owned.find(*session->scope);
-    return fleet != session->owned.end() && fleet->second.find(id) != fleet->second.end();
+    return owned_units(site, id) != 0;
 }
 
 void track_linked_vehicles(uintptr_t site) noexcept {
@@ -997,47 +851,33 @@ bool stale_linked_vehicle(uintptr_t site, size_t slot) {
            native_machines::roster(site).at(slot) == found->second.machine;
 }
 
-bool set_vehicle_owned(uintptr_t site, std::string_view id, bool owned) {
-    if (!ownership_active(site) || !valid_id(id)) return false;
-    if (session->scope->empty() || !session->group.empty()) {
-        try {
-            if (!set_profile_vehicle_owned(site, id, owned)) return false;
-            if (!owned && session->scope->empty()) {
-                const auto legacy = session->owned.find("");
-                if (legacy != session->owned.end()) {
-                    const auto found = legacy->second.find(id);
-                    if (found != legacy->second.end()) legacy->second.erase(found);
-                }
-            }
-            return true;
-        } catch (const std::exception&) {
-            return false;
-        }
-    }
-    if (!owned) {
-        const auto fleet = session->owned.find(*session->scope);
-        if (fleet != session->owned.end()) {
-            const auto found = fleet->second.find(id);
-            if (found != fleet->second.end()) fleet->second.erase(found);
-        }
-        return true;
-    }
+static bool set_units(uintptr_t site, std::string_view id, unsigned units) {
+    if (!ownership_active(site) || !valid_id(id) || units > max_vehicle_units) return false;
+    try { return update_inventory(site, id, units); }
+    catch (...) { return false; }
+}
 
-    try {
-        const auto set = site + native_owned_offset;
-        // Unlike the saved entitlement, the plain ID belongs to native dispatch.
-        const std::string key(id);
-        if (!ensure_class(set, key)) return false;
-        session->owned[*session->scope].emplace(id);
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
+bool set_vehicle_owned(uintptr_t site, std::string_view id, bool owned) {
+    // Existing grants and the v1 API are idempotent, including for a fleet of several.
+    return (owned && owns_vehicle(site, id)) || set_units(site, id, owned ? 1 : 0);
 }
 
 std::optional<double> vehicle_balance(uintptr_t site) {
     if (const auto* balance = active_balance(site)) return *balance;
     return {};
+}
+
+bool fleet_needs_checkpoint(uintptr_t site) {
+    // The inventory and the money can belong to different accounts. Either
+    // side of a paid trade can become unreachable if the first save fails.
+    if (!fleet_session_active(site) || session->site != site || !session->scope) return true;
+    SMContext ctx{sizeof(SMContext)};
+    if (!save_api || !save_api->context || save_api->context(&ctx) != SM_OK || !ctx.ready ||
+        ctx.session != session->manager_id || ctx.role != session->role) return true;
+    if (ctx.checkpoint[0]) return false;
+    uint32_t cash{};
+    return account_scope() != SM_PROFILE || !wallet_scope ||
+           wallet_scope(ctx.session, &cash) != SM_OK || cash != SM_PROFILE;
 }
 
 int vehicle_resale_percentage(uintptr_t site) {
@@ -1058,22 +898,135 @@ std::string_view deployed_equipment_model(uintptr_t site, size_t slot) {
 PurchaseResult buy_vehicle(uintptr_t site, std::string_view id, int price) {
     auto* balance = active_balance(site);
     if (!balance || !valid_id(id) || price < 0) return PurchaseResult::unavailable;
-    if (owns_vehicle(site, id)) return PurchaseResult::owned;
+    if (price && fleet_needs_checkpoint(site)) return PurchaseResult::unavailable;
+    const auto units = owned_units(site, id);
+    if (units && (station_equipment_kind(id) != EquipmentKind::vehicle ||
+                  !session->group.empty() || units >= max_vehicle_units)) return PurchaseResult::owned;
     if (!station_equipment_dispatchable(id)) return PurchaseResult::unavailable;
     if (!can_afford_vehicle(*balance, price)) return PurchaseResult::insufficient_funds;
 
-    if (!set_vehicle_owned(site, id, true)) {
+    if (!update_inventory(site, id, units + 1, balance, -100LL * price)) {
         framework::log(LogLevel::error, "ownership", "Unable to record purchase of %.*s",
                        static_cast<int>(id.size()), id.data());
         return PurchaseResult::unavailable;
     }
-    *balance -= price;
-    framework::log(LogLevel::info, "ownership", "Purchased %.*s for %d",
-                   static_cast<int>(id.size()), id.data(), price);
+    framework::log(LogLevel::info, "ownership", "Purchased %.*s for %d (%u owned)",
+                   static_cast<int>(id.size()), id.data(), price, units + 1);
     return PurchaseResult::bought;
 }
 
-EquipmentSaleResult equipment_sale_status(uintptr_t site, std::string_view id, int price) {
+namespace {
+struct Deployments {
+    unsigned count = 0;
+    uint32_t first = UINT32_MAX;
+    bool selected = false;
+};
+
+// Match the On Site row builder. Type zero is "the site's", even if the
+// game's single-player owner lookup also returns player zero for that slot.
+std::optional<bool> local_deployment(uintptr_t site, uint32_t slot, std::string_view model) {
+    if (native_machines::loadout_machine(site, slot)) return false;
+    if (!native_build::online(site) && claimed_placement(site, slot, model)) return true;
+    const auto* types = *reinterpret_cast<const uint8_t* const*>(site + owner_type_offset);
+    if (!owner_root || !vehicle_player || !types) return {};
+    const auto root = owner_root(site, slot);
+    if (root >= native_machines::roster(site).size()) return {};
+    if (!types[root]) return claimed_placement(site, slot, model);
+    const auto owner = vehicle_player(site, slot);
+    return owner >= 0 && static_cast<uint32_t>(owner) == native_machines::local_player(site);
+}
+
+std::optional<Deployments> deployments_for(uintptr_t site, std::string_view id, uint32_t selected) {
+    const auto roster = native_machines::roster(site);
+    const auto models = native_machines::models(site);
+    if (!roster.valid() || !models.valid() || roster.size() > INT32_MAX || models.size() < roster.size()) return {};
+    Deployments result;
+    for (uint32_t slot = 0; slot < roster.size(); ++slot) {
+        if (!roster.at(slot)) continue;
+        const auto model = deployed_equipment_model(site, slot);
+        if (model != id) continue;
+        const auto local = local_deployment(site, slot, model);
+        if (!local) return {};
+        if (!*local) continue;
+        if (!result.count) result.first = slot;
+        ++result.count;
+        if (slot == selected) result.selected = true;
+    }
+    return result;
+}
+} // namespace
+
+bool multiplayer_station(uintptr_t site) {
+    return ownership_enabled() && native_build::online(site);
+}
+
+// Use the same owner root and player lookup as Dirt Town's On Site list.
+// Do not infer ownership from the driver, the model or the host's inventory.
+// Network callbacks may run without the local UI thread's Session.
+bool can_return_machine(uintptr_t site, uint32_t player, uint32_t slot) {
+    if (native_machines::loadout_machine(site, slot)) return false;
+    if (!multiplayer_station(site)) return true;
+    const auto live = native_machines::roster(site);
+    if (!live.at(slot) || player > INT32_MAX || !owner_root || !vehicle_player) return false;
+    const auto* types = *reinterpret_cast<const uint8_t* const*>(site + owner_type_offset);
+    const auto root = owner_root(site, slot);
+    if (!types || root >= live.size() || !live.at(root)) return false;
+    if (types[root]) return vehicle_player(site, slot) == static_cast<int32_t>(player);
+    // Map-owned equipment stays on site unless a saved starter belongs
+    // to the host. A guest can never claim the host's starter by driving it.
+    return !native_build::guest(site) && player == native_machines::local_player(site) &&
+           claimed_placement(site, slot, deployed_equipment_model(site, slot));
+}
+
+std::optional<unsigned> deployed_units(uintptr_t site, std::string_view id) {
+    if (!ownership_active(site) || !valid_id(id)) return {};
+    if (const auto placements = deployments_for(site, id, UINT32_MAX)) return placements->count;
+    return {};
+}
+
+namespace {
+// A single attachment entitlement can be in use on several machines. For
+// a standalone sale collect its local deployments and pay for the model once.
+EquipmentSaleResult plan_tool_sale(uintptr_t site, std::string_view id, SaleQuote& quote) {
+    const auto live = native_machines::roster(site);
+    std::set<uint32_t> fitted, protected_tools;
+    for (uint32_t host = 0; host < live.size(); ++host) {
+        if (!live.at(host)) continue;
+        const auto model = deployed_equipment_model(site, host);
+        if (station_equipment_kind(model) != EquipmentKind::vehicle) continue;
+        const auto tool = fitted_slot(site, host);
+        const auto body = id == "tiltrotator" ? excavator_body(site, live.at(host)) : 0;
+        if (!body && (tool < 0 || deployed_equipment_model(site, tool) != id)) continue;
+        const auto here = local_deployment(site, host, model);
+        if (!here) return EquipmentSaleResult::unavailable;
+        if (tool >= 0) (*here ? fitted : protected_tools).insert(tool);
+        if (body && *here && rotator(body)) {
+            if (rotator_refusal(site, body)) return EquipmentSaleResult::tool_blocked;
+            quote.tools.push_back({std::string(id), host, body, ToolRemoval::rotator, 0});
+        }
+    }
+    for (uint32_t slot = 0; slot < live.size(); ++slot) {
+        if (!live.at(slot) || deployed_equipment_model(site, slot) != id || protected_tools.count(slot) ||
+            native_machines::loadout_machine(site, slot)) continue;
+        if (!fitted.count(slot)) {
+            // Leave a map's unclaimed tools alone, even if the player owns
+            // another copy with the same catalog ID.
+            const auto local = local_deployment(site, slot, id);
+            if (!local) return EquipmentSaleResult::unavailable;
+            if (!*local) continue;
+        }
+        const auto mode = tool_removal(site, slot, UINT32_MAX);
+        if (mode != ToolRemoval::separate) return EquipmentSaleResult::tool_blocked;
+        quote.tools.push_back({std::string(id), slot, live.at(slot), mode, 0});
+    }
+    return EquipmentSaleResult::ready;
+}
+} // namespace
+
+static EquipmentSaleResult plan_sale(uintptr_t site, std::string_view id, int price, uint32_t selected,
+                                     const std::vector<EquipmentOffer>& offers, SaleQuote& quote) {
+    auto& slot_to_remove = quote.vehicle_slot;
+    slot_to_remove = selected;
     const auto kind = station_equipment_kind(id);
     if (!vehicle_balance(site) || !valid_id(id) || price < 0 ||
         *reinterpret_cast<const uint8_t*>(site + native_build::editor_mode_offset) ||
@@ -1085,59 +1038,193 @@ EquipmentSaleResult equipment_sale_status(uintptr_t site, std::string_view id, i
     const auto placed = native_machines::roster(site);
     const auto models = native_machines::models(site);
     if (!placed.valid() || !models.valid() || placed.size() > INT32_MAX) return EquipmentSaleResult::unavailable;
+    const auto rate = vehicle_resale_percentage(site);
+    quote.cents = vehicle_sale_cents(price, rate);
     if (kind != EquipmentKind::vehicle) {
-        // Fitted tools and hitched trailers can share a native removal group
-        // with other machines. Only sell equipment that is back at the depot.
         if (placed.size() && (!read_deployed_model || models.size() < placed.size()))
             return EquipmentSaleResult::unavailable;
-        for (size_t slot = 0; slot < placed.size(); ++slot)
-            if (deployed_equipment_model(site, slot) == id) return EquipmentSaleResult::return_required;
+        slot_to_remove = UINT32_MAX;
+        if (kind == EquipmentKind::attachment) {
+            const auto status = plan_tool_sale(site, id, quote);
+            if (native_build::online(site) && !quote.tools.empty()) return EquipmentSaleResult::return_required;
+            return status;
+        }
+        for (uint32_t slot = 0; slot < placed.size(); ++slot) {
+            if (deployed_equipment_model(site, slot) != id) continue;
+            if (native_build::online(site)) {
+                const auto local = local_deployment(site, slot, id);
+                if (!local) return EquipmentSaleResult::unavailable;
+                if (!*local) continue;
+            }
+            return EquipmentSaleResult::return_required;
+        }
         return EquipmentSaleResult::ready;
     }
 
-    if (!session->group.empty() && (!is_saved_spawn || !vehicle_player)) return EquipmentSaleResult::unavailable;
-    // Ownership is per model. Check every deployed vehicle before removing any.
-    for (uint32_t slot = 0; slot < placed.size(); ++slot) {
-        const auto model = models.at(slot);
-        if (!placed.at(slot) || native_machines::model_id(model, max_id) != id) continue;
-        if (!session->group.empty() && !native_machines::starts_owned(model) && !local_saved_vehicle(site, slot)) continue;
-        if (!station_return_refusal || !remove_sold_vehicle ||
-            station_return_refusal(site, native_machines::local_player(site), slot))
-            return EquipmentSaleResult::despawn_blocked;
+    const auto deployed = deployments_for(site, id, slot_to_remove);
+    if (!deployed) return EquipmentSaleResult::unavailable;
+    const auto owned = owned_units(site, id);
+    if (deployed->count > owned) return EquipmentSaleResult::excess;
+    if (native_build::online(site) && session->sale) return EquipmentSaleResult::station_busy;
+    if (slot_to_remove != UINT32_MAX) {
+        if (!deployed->selected) return EquipmentSaleResult::unavailable;
+    } else {
+        // Prefer an undeployed copy. Never guess which of several live
+        // vehicles the player intended to part with.
+        if (owned > deployed->count) return EquipmentSaleResult::ready;
+        if (deployed->count > 1) return EquipmentSaleResult::select_copy;
+        slot_to_remove = deployed->first;
     }
+    // Auto-select only a single locally owned deployment, just as offline.
+    // Keep other players' copies out of both the selection and the return.
+    if (native_build::online(site)) {
+        if (!sale_polling || !receipt_ready[native_build::guest(site)] ||
+            !can_return_machine(site, native_machines::local_player(site), slot_to_remove))
+            return EquipmentSaleResult::unavailable;
+        quote.vehicle = placed.at(slot_to_remove);
+        quote.network_return = true;
+        return EquipmentSaleResult::ready;
+    }
+    if (!station_return_refusal || !remove_sold_vehicle ||
+        station_return_refusal(site, native_machines::local_player(site), slot_to_remove))
+        return EquipmentSaleResult::despawn_blocked;
+    quote.vehicle = placed.at(slot_to_remove);
+    const auto add = [&](std::string_view tool, uint32_t slot, uintptr_t machine, ToolRemoval mode) {
+        if (mode == ToolRemoval::blocked) return EquipmentSaleResult::tool_blocked;
+        for (const auto& included : quote.tools)
+            if (included.id == tool) return EquipmentSaleResult::unavailable;
+        for (const auto& offer : offers) {
+            if (offer.kind != EquipmentKind::attachment || offer.id != tool || offer.price < 0) continue;
+            quote.tools.push_back({offer.id, slot, machine, mode, offer.price});
+            quote.cents += vehicle_sale_cents(offer.price, rate);
+            return EquipmentSaleResult::ready;
+        }
+        return EquipmentSaleResult::unavailable;
+    };
+
+    // Read the same live coupling as the On Site panel. The recipe's default
+    // attachment can have been replaced, parked or sold since delivery.
+    const auto tool = fitted_slot(site, static_cast<int32_t>(slot_to_remove));
+    if (tool >= 0) {
+        if (native_machines::loadout_machine(site, tool)) return EquipmentSaleResult::tool_blocked;
+        const auto model = deployed_equipment_model(site, tool);
+        if (model.empty()) return EquipmentSaleResult::unavailable;
+        if (station_equipment_kind(model) == EquipmentKind::attachment && owns_vehicle(site, model)) {
+            const auto status = add(model, tool, placed.at(tool), tool_removal(site, tool, slot_to_remove));
+            if (status != EquipmentSaleResult::ready) return status;
+        }
+    }
+    // The tiltrotator is part of the excavator body and has no roster slot.
+    if (const auto body = excavator_body(site, quote.vehicle); body && rotator(body) && owns_vehicle(site, "tiltrotator"))
+        return add("tiltrotator", slot_to_remove, body, ToolRemoval::with_vehicle);
     return EquipmentSaleResult::ready;
 }
 
-EquipmentSaleResult sell_equipment(uintptr_t site, std::string_view id, int price) {
-    const auto status = equipment_sale_status(site, id, price);
-    if (status != EquipmentSaleResult::ready) return status;
+SaleQuote equipment_sale_quote(uintptr_t site, std::string_view id, int price, uint32_t slot,
+                               const std::vector<EquipmentOffer>& offers) {
+    SaleQuote quote;
+    quote.status = plan_sale(site, id, price, slot, offers, quote);
+    // Check the full quote (including mounted tools) before any return or despawn.
+    if (quote.status == EquipmentSaleResult::ready && quote.cents && fleet_needs_checkpoint(site))
+        quote.status = EquipmentSaleResult::checkpoint_required;
+    return quote;
+}
 
-    const double proceeds = vehicle_sale_value(price, vehicle_resale_percentage(site));
+EquipmentSaleResult sell_equipment(uintptr_t site, std::string_view id, int price, uint32_t slot,
+                                   const std::vector<EquipmentOffer>& offers, const SaleQuote* expected) {
+    const auto quote = equipment_sale_quote(site, id, price, slot, offers);
+    if (quote.status != EquipmentSaleResult::ready) return quote.status;
+    if (expected && !(quote == *expected)) return EquipmentSaleResult::changed;
+    if (quote.network_return) return EquipmentSaleResult::return_required;
+    const double proceeds = quote.cents / 100.0;
     auto* balance = active_balance(site);
     if (!balance || !std::isfinite(*balance + proceeds)) return EquipmentSaleResult::unavailable;
     const bool vehicle = station_equipment_kind(id) == EquipmentKind::vehicle;
-    const bool linked_vehicle = vehicle && !session->group.empty();
-    if (linked_vehicle && !load_group_deployments(site)) return EquipmentSaleResult::unavailable;
+    const auto units = owned_units(site, id);
+    if (!units) return EquipmentSaleResult::unowned;
 
-    // Use the native removal path without charging the Station's return fee.
-    // One removal can also clear linked slots, so read the live roster each time.
-    if (vehicle) {
-        for (uint32_t slot = 0; slot < native_machines::roster(site).size(); ++slot) {
-            const auto model = native_machines::models(site).at(slot);
-            if (!native_machines::roster(site).at(slot) ||
-                native_machines::model_id(model, max_id) != id) continue;
-            if (linked_vehicle && !native_machines::starts_owned(model) && !local_saved_vehicle(site, slot)) continue;
-            if (!remove_sold_vehicle(site, slot) || native_machines::roster(site).at(slot))
-                return EquipmentSaleResult::despawn_blocked;
+    // As in the game's return operation, remove independent tools first.
+    // Defer all changes to ownership and cash until native removal succeeds.
+    for (const auto& tool : quote.tools) {
+        if (tool.removal == ToolRemoval::with_vehicle) continue;
+        if (tool.removal == ToolRemoval::rotator) {
+            set_rotator(tool.machine, site + native_machines::physics_world_offset, false);
+            if (rotator(tool.machine)) return EquipmentSaleResult::tool_blocked;
+        } else if (native_machines::roster(site).at(tool.slot) != tool.machine ||
+                   !remove_sale_tool(site, tool.slot)) return EquipmentSaleResult::tool_blocked;
+    }
+    if (quote.vehicle) {
+        const auto target = quote.vehicle_slot;
+        if (native_machines::roster(site).at(target) != quote.vehicle || !remove_sold_vehicle(site, target) ||
+            native_machines::roster(site).at(target)) return EquipmentSaleResult::despawn_blocked;
+        for (const auto& tool : quote.tools)
+            if (native_machines::roster(site).at(tool.slot)) return EquipmentSaleResult::tool_blocked;
+    }
+
+    // Commit a vehicle and its fitted tools in one revision, after removal or receipt.
+    auto changes = *session->inventory;
+    changes[std::string(id)] = units - 1;
+    if (vehicle) for (const auto& tool : quote.tools) changes[tool.id] = 0;
+    if (!store_inventory(std::move(changes),balance,quote.cents,id)) return EquipmentSaleResult::unavailable;
+    if (quote.vehicle) session->placements.erase(quote.vehicle_slot);
+    framework::log(LogLevel::info, "ownership", "Sold %.*s for %.2f (%zu fitted or parked tools)",
+                   static_cast<int>(id.size()), id.data(), proceeds, quote.tools.size());
+    return EquipmentSaleResult::sold;
+}
+
+// Recheck the original selection. A model sale may now have a spare or
+// several deployed copies, even if the previously quoted slot still exists.
+bool request_vehicle_sale(uintptr_t site, const EquipmentOffer& offer, const SaleQuote& expected, uint32_t selected) {
+    if (!expected.network_return || expected.status != EquipmentSaleResult::ready ||
+        !(equipment_sale_quote(site, offer.id, offer.price, selected, {}) == expected)) return false;
+    const auto deployed = deployed_units(site, offer.id);
+    if (!deployed || !*deployed) return false;
+    session->sale = PendingSale{offer.id, expected.vehicle_slot, native_machines::local_player(site),
+                                expected.vehicle, owned_units(site, offer.id), *deployed, offer.price,
+                                expected.cents, GetTickCount64() + 30000};
+    return true;
+}
+
+void observe_sale_return(uintptr_t site, uint32_t slot) {
+    if (!session || session->site != site || !session->sale) return;
+    auto& sale = *session->sale;
+    if (sale.state == ReturnState::requested && sale.slot == slot && native_machines::roster(site).at(slot) == sale.machine &&
+        deployed_equipment_model(site, slot) == sale.model && can_return_machine(site, sale.player, slot))
+        sale.state = ReturnState::submitted;
+    else session->sale.reset();
+}
+
+void poll_vehicle_sale(uintptr_t site, const MLApi& api) {
+    if (!session || !session->sale || session->site != site) return;
+    if (!fleet_session_active(site)) { session->sale.reset(); return; }
+    const auto& sale = *session->sale;
+    const auto roster = native_machines::roster(site);
+    const auto current = roster.at(sale.slot);
+    if (sale.state != ReturnState::rejected && GetTickCount64() < sale.deadline &&
+        native_build::online(site) && ownership_active(site) &&
+        sale.player == native_machines::local_player(site) && roster.valid() &&
+        owned_units(site, sale.model) == sale.owned) {
+        if (current == sale.machine && deployed_equipment_model(site, sale.slot) == sale.model &&
+            can_return_machine(site, sale.player, sale.slot)) return;
+        if (!current && sale.state != ReturnState::requested) {
+            // A guest can see the removal broadcast before the targeted reply.
+            if (native_machines::station_dispatch_active(site)) return;
+            const auto deployed = deployed_units(site, sale.model);
+            if (sale.state == ReturnState::confirmed && deployed && *deployed + 1 == sale.deployed &&
+                vehicle_sale_cents(sale.price, vehicle_resale_percentage(site)) == sale.cents) {
+                auto confirmed = std::move(*session->sale);
+                session->sale.reset();
+                const auto status = sell_equipment(site, confirmed.model, confirmed.price);
+                if (status == EquipmentSaleResult::sold) {
+                    session->placements.erase(confirmed.slot);
+                    if (api.Toast) api.Toast("Vehicle returned and sold.");
+                    return;
+                }
+            }
         }
     }
-    const bool recorded = linked_vehicle ? record_group_deployment(site, id, {}, true) :
-        set_vehicle_owned(site, id, false);
-    if (!recorded) return EquipmentSaleResult::unavailable;
-    *balance += proceeds;
-    framework::log(LogLevel::info, "ownership", "Sold %.*s for %.2f",
-                   static_cast<int>(id.size()), id.data(), proceeds);
-    return EquipmentSaleResult::sold;
+    session->sale.reset();
+    if (api.Toast) api.Toast("Sale cancelled. Check the vehicle in the Forward Station.");
 }
 
 extern "C" __declspec(dllexport) int32_t PVGetCashGroup(uintptr_t site, char* id, size_t capacity) {
@@ -1159,4 +1246,16 @@ extern "C" __declspec(dllexport) int32_t PVGetLinkedRun(uintptr_t site, char* id
         session->run->group != session->group || !id || capacity <= session->run->id.size()) return 0;
     std::memcpy(id, session->run->id.c_str(), session->run->id.size() + 1);
     return 1;
+}
+
+extern "C" __declspec(dllexport) const SMProvider* SMGetProvider(const SMApi* runtime) {
+    if (!save_ready || !runtime || runtime->version != SM_API_VERSION || runtime->size < sizeof(SMApiWithWallet) ||
+        !runtime->context || !runtime->read || !runtime->commit || !runtime->generate_id) return nullptr;
+    const auto* extended = reinterpret_cast<const SMApiWithWallet*>(runtime);
+    if (!extended->site.launch.launch_info || !extended->site.fail_site || !extended->wallet_scope) return nullptr;
+    report_fleet_failure = extended->site.fail_site;
+    launch_api = &extended->site.launch;
+    wallet_scope = extended->wallet_scope;
+    save_api = runtime;
+    return &fleet_provider.base;
 }

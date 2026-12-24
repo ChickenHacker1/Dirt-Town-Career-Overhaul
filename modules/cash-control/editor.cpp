@@ -20,16 +20,16 @@ namespace {
 namespace fs = std::filesystem;
 namespace gui = framework::gui;
 constexpr char mod_id[] = "cash_control";
-constexpr uint32_t toolbar_call = 0xACA8CF;
-constexpr uint32_t toolbar_rva = 0xAACF50;
-constexpr uint32_t insert_call = 0xAAE0B2;
-constexpr uint32_t same_line_rva = 0x17D0140;
-constexpr uint32_t input_call = 0x98C739;
-constexpr uint32_t input_rva = 0x93A1A0;
-constexpr uint32_t button_rva = 0x1303770;
-constexpr uint32_t push_style_rva = 0x12FF8E0;
-constexpr uint32_t pop_style_rva = 0x12FF920;
-constexpr uint32_t imgui_context_rva = 0x21B18E8;
+constexpr uint32_t toolbar_call = 0xB32DDC;
+constexpr uint32_t toolbar_rva = 0xB13D90;
+constexpr uint32_t insert_call = 0xB1483D;
+constexpr uint32_t same_line_rva = 0x18493C0;
+constexpr uint32_t input_call = 0x9F33A9;
+constexpr uint32_t input_rva = 0x9A3A90;
+constexpr uint32_t button_rva = 0x137AAF0;
+constexpr uint32_t push_style_rva = 0x1376C50;
+constexpr uint32_t pop_style_rva = 0x1376C90;
+constexpr uint32_t imgui_context_rva = 0x22BA728;
 
 using Toolbar = bool (*)(uintptr_t, uintptr_t, uintptr_t, float);
 using SameLine = void (*)(float, float);
@@ -245,7 +245,7 @@ bool initialize_editor(const MLApi& api, bool reuse_vehicle_groups) {
     static_assert(IMGUI_VERSION_NUM == 19290);
     static_assert(offsetof(ImGuiContext, FrameCount) == 4);
     constexpr uint8_t button_sig[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57,0x56,0x53};
-    constexpr uint8_t push_sig[]{0x48,0x83,0xEC,0x28,0xE8,0xA7,0xBD,0x4B,0x00};
+    constexpr uint8_t push_sig[]{0x48,0x83,0xEC,0x28,0xE8,0xB7,0xDC,0x4B,0x00};
     constexpr uint8_t pop_sig[]{0x48,0x83,0xEC,0x38,0xC5,0xF8,0x11,0x74,0x24,0x20};
     if (std::memcmp(api.game + button_rva, button_sig, sizeof button_sig) ||
         std::memcmp(api.game + push_style_rva, push_sig, sizeof push_sig) ||

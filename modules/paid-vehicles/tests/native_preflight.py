@@ -7,8 +7,8 @@ import struct
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = "25c710534b58"
-SHA256 = "c8569b9d05f75550d7adc4ef868e2826fe792bcf194290c20979ca76e01acf35"
+BUILD = "8bc760ee0dcf"
+SHA256 = "9f02cd8c62056b51927afb3ed1f094f2ffa8d0e5589c74083d604a2231cc906c"
 GAME = Path(r"E:\SteamLibrary\steamapps\common\Dirt Town\dirttown.exe")
 
 
@@ -50,7 +50,7 @@ def validate(path):
     image = Image(path)
     source = "\n".join((ROOT / name).read_text(encoding="utf-8-sig") for name in (
         "native_build.hpp", "native_site.hpp", "pricing_editor.cpp", "mod.cpp", "station.cpp", "shop.cpp", "ownership.cpp",
-        "vehicle_entry.cpp", "vehicle_cleanup.cpp", "native_machines.hpp", "framework/station_catalog.hpp", "register_runs.cpp",
+        "vehicle_entry.cpp", "vehicle_cleanup.cpp", "native_machines.hpp", "framework/station_catalog.hpp",
         "new_save.cpp"))
 
     def value(name):
@@ -64,50 +64,66 @@ def validate(path):
     hooks = {value(call): value(target) for call, target in
              re.findall(r"\bHookCall\(mod(?:_id)?, (\w+), (\w+),", source)}
     # Each UI hook must still be inside the retail Station or its native caller.
-    # The save hooks and HUD are also called from other parts of the executable.
+    # Save Manager exclusively owns both play entries, profile, load, apply and collectors.
     callers = {
-        0x9091DF: 0x909040, 0x9095B1: 0x909040, 0x9121F6: 0x909040, 0x91C1C5: 0x909040, 0x91D030: 0x909040,
-        0x930614: 0x91F850,
-        0x8EB689: 0x8EB650, 0x1296867: 0x1294410,
-        0x128552A: 0x12846C0, 0x1285E1D: 0x12846C0,
-        0xACA8CF: 0xACA770, 0xAAE0B2: 0xAACF50, 0x98C739: 0x98A8D0,
-        0x12F33C2: 0x12F2980, 0x12F3532: 0x12F2980,
-        0x12F398C: 0x12F2980, 0x12F3F8C: 0x12F2980, 0x12F57FD: 0x12F2980,
-        0x12F5F37: 0x12F2980, 0x12F5FEA: 0x12F2980, 0x12F607C: 0x12F2980,
-        0x12F6156: 0x12F2980, 0x12F7A44: 0x12F2980, 0x12FAAF6: 0x12F2980,
-        0xF71224: 0xF5D1B0, 0x1090DCA: 0x10908B0, 0x10914A3: 0x1090FA0,
-        0x11FC757: 0x11FC6A0, 0x11FC77B: 0x11FC6A0,
-        0x907445: 0x9059A0, 0x9075CE: 0x9059A0, 0x9075DB: 0x9059A0,
-        0x9071F0: 0x9059A0, 0x9074B0: 0x9059A0, 0x907587: 0x9059A0,
-        0x1161A9C: 0x1160040,
-        0x1160206: 0x1160040,
+        0x968246: 0x9669F0, 0x968409: 0x9669F0, 0x9684C3: 0x9669F0, 0x9684F9: 0x9669F0,
+        0x968510: 0x9669F0, 0x968587: 0x9669F0, 0x9685C1: 0x9669F0,
+        0x974646: 0x969D30, 0x97DF84: 0x969D30, 0x97DFE2: 0x969D30,
+        0xD741E1: 0xD740F0, 0xC26124: 0xC1CE20,
+        0xC26B81: 0xC1CE20, 0x10A3572: 0x10A31D0,
+        0xC266C4: 0xC1CE20, 0x10BECAB: 0x10BE800, 0x10BF8CA: 0x10BF3A0,
+        0x9F33A9: 0x9F1210, 0xB1483D: 0xB13D90, 0xB32DDC: 0xB32C80,
+        0x11B3F68: 0x11B3E80,
+        0x11B53F5: 0x11B3E80, 0x124CE67: 0x124CDB0, 0x124CE8B: 0x124CDB0, 0x1361158: 0x1360780,
+        0x136DA80: 0x136D410, 0x136DC91: 0x136D410, 0x136E20C: 0x136D410, 0x136E7F4: 0x136D410,
+        0x136EBEF: 0x136D410, 0x136FA65: 0x136D410, 0x1370C53: 0x136D410, 0x1370E47: 0x136D410,
+        0x1370EE0: 0x136D410, 0x1370F65: 0x136D410,
+        0x1371323: 0x136D410, 0x13731DA: 0x136D410,
+        0x137540B: 0x13753F0, 0x1371797: 0x136D410, 0x1361EAC: 0x1360780,
+        0x1362913: 0x1362760, 0x13638A6: 0x1362760,
     }
     if callers.keys() != hooks.keys():
         raise ValueError("The audited call sites differ from the module's registrations")
     for address, function in hooks.items():
         image.call(address, function, callers[address])
-    # Shared New Save Settings hooks also used by the Cash Control host.
+    # Send Back sends a kind-1 response to the requester. Host-local
+    # delivery checks the player, guest broadcasts skip receipt delivery.
+    image.match(0x10BE6BF, bytes.fromhex("ba01000000"))
+    image.call(0x10BE6CC, 0x10A31D0, 0x10BE590)
+    image.match(0x10A31FF, bytes.fromhex("443981145c01000f847c010000"))
+    image.match(0xC26A17, bytes.fromhex("31ff"))
+    image.call(0xC26A2F, 0x10B9670, 0xC1CE20)
+    image.match(0xC26A3C, bytes.fromhex("4084ff0f8449010000"))
+    # Success slot at +0x28, error selects -1, receipt stride 0x50.
+    image.match(0x10A34D7, bytes.fromhex("89742478"))
+    image.match(0xC26B1C, bytes.fromhex("4d85c00f4484249806000089842408030000"))
+    image.match(0xC26B76, bytes.fromhex("486bd250"))
+    image.match(0xD553E5, bytes.fromhex("448b4a28"))
+    # New Save Settings runtime hooks.
     for address, function, caller in (
-        (0x8EB689, 0x1294410, 0x8EB650),
-        (0x1297E57, 0x127E210, 0x1294410),
-        (0x129687F, 0x127E210, 0x1294410),
-        (0x1296295, 0x12793C0, 0x1294410),
-        (0x930614, 0x909040, 0x91F850),
+        (0x93F0A7, 0x12E7070, 0x93F070),
+        (0x12EC63F, 0x12CDF10, 0x12E7070),
+        (0x12EAF57, 0x12CDF10, 0x12E7070),
+        (0x12E93FE, 0x12C9C20, 0x12E7070),
+        (0x99206C, 0x969D30, 0x982860),
     ):
         image.call(address, function, caller)
-    image.call(0x1297E3F, 0x1280CF0, 0x1294410)  # Site Register list with its native path rows.
-    image.call(0x1281D03, 0x183F930, 0x1280CF0)  # Site Register row names in both native layouts.
-    image.call(0x12824D0, 0x183F930, 0x1280CF0)
-    image.call(value("read_site_file_call_rva"), value("read_site_file_rva"), 0x91F850)
-    image.match(0x1284788, bytes.fromhex("486380200100004869f8d0000000"))
-    image.match(0x128541A, bytes.fromhex("4869dba80000004c01fb"))
+    image.call(0x12EC62C, 0x12D3C40, 0x12E7070)  # Site Register list with its native path rows.
+    image.call(0x12D4CC2, 0x18B8BB0, 0x12D3C40)  # Site Register row names in both native layouts.
+    image.call(0x12D546A, 0x18B8BB0, 0x12D3C40)
+    image.call(value("read_site_file_call_rva"), value("read_site_file_rva"), 0x982860)
 
     for name, signature in (
         ("catalog_rva", "prologue"), ("visible_rva", "visible_prologue"), ("image_rva", "image_prologue"),
         ("measure_rva", "measure_prologue"), ("station_slot_rva", "station_slot_prologue"),
+        ("fitted_slot_rva", "fitted_slot_prologue"),
+        ("excavator_body_rva", "excavator_body_prologue"),
+        ("rotator_rva", "rotator_prologue"),
+        ("rotator_refusal_rva", "rotator_refusal_prologue"),
+        ("set_rotator_rva", "set_rotator_prologue"),
         ("station_return_refusal_rva", "station_return_refusal_prologue"),
         ("find_rva", "find_prologue"), ("insert_rva", "insert_prologue"),
-        ("append_rva", "append_prologue"), ("destroy_string_rva", "destroy_prologue"),
+        ("destroy_string_rva", "destroy_prologue"),
         ("read_site_file_call_rva", "read_site_file_call"), ("release_site_file_rva", "release_site_file_prologue"),
         ("delete_rva", "delete_prologue"),
         ("next_node_rva", "next_node_prologue"), ("previous_node_rva", "previous_node_prologue"),
@@ -116,16 +132,18 @@ def validate(path):
         ("pop_editor_style_rva", "pop_style_prologue"),
         ("driver_rva", "driver_prologue"), ("passenger_rva", "passenger_prologue"),
         ("spawn_vehicle_rva", "spawn_vehicle_prologue"), ("release_spawn_result_rva", "release_spawn_result_prologue"),
-        ("excavator_tool_rva", "excavator_tool_prologue"), ("work_tool_rva", "work_tool_prologue"),
+        ("work_tool_rva", "work_tool_prologue"),
         ("fit_excavator_tool_rva", "fit_excavator_tool_prologue"),
         ("cycle_candidate_rva", "cycle_candidate_prologue"), ("timed_entry_rva", "timed_entry_prologue"),
         ("roster_tick_rva", "roster_tick_prologue"), ("walking_rva", "walking_prologue"),
         ("placed_model_rva", "placed_model_prologue"),
         ("player_actor_rva", "player_actor_prologue"), ("removal_head_rva", "removal_head_prologue"),
         ("removal_refusal_rva", "removal_refusal_prologue"), ("removal_group_rva", "removal_group_prologue"),
+        ("simulator_check_rva", "simulator_check_prologue"),
         ("occupied_rva", "occupied_prologue"), ("detach_from_tug_rva", "detach_from_tug_prologue"),
-        ("excavator_rva", "excavator_prologue"), ("carrier_rva", "carrier_prologue"), ("pin_hitch_rva", "pin_hitch_prologue"),
+        ("carrier_rva", "carrier_prologue"), ("pin_hitch_rva", "pin_hitch_prologue"),
         ("remove_vehicle_rva", "remove_vehicle_prologue"),
+        ("owner_root_rva", "owner_root_prologue"),
         ("saved_spawn_rva", "saved_spawn_prologue"), ("vehicle_player_rva", "vehicle_player_prologue"),
         ("release_vector_rva", "release_vector_prologue"),
     ):
@@ -133,151 +151,222 @@ def validate(path):
         if not match:
             raise ValueError(f"Missing native signature {signature}")
         image.match(value(name), bytes(int(byte.strip(), 16) for byte in match[1].split(",")))
-    # Native save restore spawns a separate tool and pins it to the exact vehicle.
-    image.call(0x1099329, value("spawn_vehicle_rva"), 0x1092A30)
-    image.call(0x1099360, value("excavator_tool_rva"), 0x1092A30)
-    image.call(0x1099372, value("fit_excavator_tool_rva"), 0x1092A30)
-    image.call(0x109BE65, value("work_tool_rva"), 0x1092A30)
-    image.match(0x109BE57, b"\x48\x8b\x78" + bytes([value("fit_work_tool_virtual_offset")]))
-    image.match(0x109BE7D, b"\x48\x8d\x93" + struct.pack("<I", value("physics_world_offset")))
-    image.match(0x1056BA5, b"\x48\x83\xb8" + struct.pack("<I", value("excavator_payload_offset")) + b"\x00")
-    image.match(0x10568DB, b"\x48\x8b\x40" + bytes([value("hitch_holder_virtual_offset")]))
-    image.match(0xF3F26C, bytes.fromhex("c5fa1005cc8ddf00c53a59c0"))  # Loader spawn converts yaw from degrees.
-    image.match(value("copy_size_rva"), bytes.fromhex("41b840040000"))  # 34 stock rows
 
-    for name, rva, opcode in (
-        ("online_offset", 0xE3060C, "80bb"),
-        ("shop_open_offset", 0x12F55E0, "0fb680"),
-        ("native_category_offset", 0x12F580A, "3887"),
-        ("native_owned_offset", 0xCEABEF, "488d89"),
-        ("money_offset", 0x12F3D56, "c5fb1088"),
-        ("local_player_offset", 0x1066AC0, "8b91"),
-        ("placed_attachment_choice_offset", 0xA1A78F, "488d97"),
-        ("placed_attachment_model_offset", 0xF2F3C1, "498d8d"),
-        ("loaded_strings_offset", 0x1098355, "498bb7"),
-        ("collected_strings_offset", 0x108E739, "488b98"),
-        ("filename_offset", 0x9F3C13, "488d8e"),  # Native editor's site filename.
-        ("filename_offset", 0x108BC27, "4c8db6"),  # Same member in the gameplay save collector.
-        ("world_machines_offset", 0xD49FC0, "488b91"),
-        ("world_machines_end_offset", 0xD49FB6, "488b81"),
-        ("world_model_data_offset", 0x108CFD0, "488b86"),
-        ("world_model_data_end_offset", 0x1042049, "488bab"),
-        ("world_model_data_offset", 0xA1A295, "488b83"),  # Selected-machine editor metadata.
-        ("world_model_data_offset", 0xCF2436, "498b81"),  # Same array in the gameplay owner check.
-        ("placed_owned_offset", 0xA1AA8F, "0fb687"),  # Stock Owned checkbox reads this flag.
-        ("placed_owned_offset", 0xCF2441, "0fb680"),
-        ("entry_ticks_offset", 0xD4A6EF, "8b91"),
-        ("entry_target_offset", 0xD4A85C, "8b83"),
-        ("controlled_machine_offset", 0xD4AFD7, "89b3"),
-        ("control_mode_offset", 0xD4AFCD, "c783"),
-        ("editor_mode_offset", 0x10450C4, "80b9"),
-        ("read_only_world_offset", 0x10450CD, "80b9"),
-        ("dispatch_pending_offset", 0x1066AD8, "4883bb"),
-        ("dispatch_targets_offset", 0x1066AE2, "488b93"),
-        ("dispatch_effect_offset", 0x1066B50, "80bb"),
-        ("tow_parent_offset", 0x1046BC7, "488b9a"),
-        ("excavator_payload_offset", 0xCF01B6, "488b80"),
-        ("work_attachment_virtual_offset", 0xCB9D3B, "488b80"),
-        ("hitch_eye_virtual_offset", 0x11982D6, "488b80"),
-        ("carried_vehicle_virtual_offset", 0xCB8E24, "488b80"),
-        ("hitchable_machines_offset", 0x11982A9, "488b99"),
-        ("hitchable_machines_end_offset", 0x11982B0, "4c8bb1"),
-        ("hitchable_machines_offset", 0x105CD5E, "4c8b9b"),
-        ("hitchable_machines_end_offset", 0x105CD65, "4c8b8b"),
-        ("tow_parent_offset", 0xF43B73, "488b8a"),  # The stock removal collector reads the registered receiver.
-        ("tow_parent_offset", 0xD47B8A, "448b80"),  # The excavator treats these bytes as set-down state.
+    # The host compares the local player to the simulator after checking seats.
+    image.match(0x109CDD0, bytes.fromhex("80bb395b01000075c5"))
+    image.match(0x109CDAA, b"\x48\x8d\x05" + struct.pack("<i", value("simulator_refusal_rva") - 0x109CDB1))
+    image.match(value("simulator_refusal_rva"), b"someone is driving it\0")
+    # The load-out spawn log reads both indices after advancing the row pointer.
+    for name, address in (("loadout_truck_offset", 0x100B892), ("loadout_tipper_offset", 0x100B867)):
+        image.match(address, bytes.fromhex("8b86") + (value(name) - value("loadout_stride")).to_bytes(4, "little", signed=True))
+
+    image.match(value("copy_size_rva"), bytes.fromhex("41b840040000"))  # 34 stock rows
+    for name, rva, opcode, size in (
+        ("loadout_active_offset", 0x1009C2D, "0fb6a9", 4),
+        ("loadout_feeder_offset", 0x1009CE0, "488b91", 4),
+        ("loadout_rows_offset", 0x100A001, "488bb3", 4),
+        ("loadout_count_offset", 0x100A008, "486983", 4),
+        ("loadout_stride", 0x100A00F, "", 4),
+        ("loadout_truck_offset", 0x1009DA0, "486346", 1),
+        ("owner_type_offset", 0x1357567, "488b95", 4),
+        ("order_pending_offset", 0xD76A03, "440fb689", 4),
+        ("host_offset", 0xC3724D, "8886", 4),
+        ("online_offset", 0xC3723F, "c686", 4),
+        ("online_offset", 0x10BF6DA, "4180ba", 4),
+        ("editor_mode_offset", 0x109A5F4, "80b9", 4),
+        ("read_only_world_offset", 0x109A5FD, "80b9", 4),
+        ("shop_open_offset", 0x13705AD, "0fb683", 4),
+        ("native_category_offset", 0x1370C58, "3883", 4),
+        ("native_owned_offset", 0xD4ABDF, "488d89", 4),
+        ("money_offset", 0x136E5A5, "c5fb1088", 4),
+        ("local_player_offset", 0x13740D4, "8b90", 4),
+        ("simulator_count_offset", 0xE14956, "483b91", 4),
+        ("simulators_offset", 0xE1495F, "488b81", 4),
+        ("simulators_offset", 0x109CD9E, "488b83", 4),
+        ("placed_attachment_choice_offset", 0xA7AF35, "488d97", 4),
+        ("placed_attachment_model_offset", 0xF96F20, "498d8c24", 4),
+        ("filename_offset", 0xA53993, "488d8f", 4),
+        ("filename_offset", 0x10DB09E, "4c8db5", 4),
+        ("world_machines_offset", 0xD521CD, "488b81", 4),
+        ("world_machines_count_offset", 0xD521B7, "4c8b81", 4),
+        ("world_model_data_offset", 0x10DEBA7, "488b85", 4),
+        ("world_model_data_offset", 0xA7AA38, "488b83", 4),
+        ("world_model_data_offset", 0xD536E6, "498b81", 4),
+        ("world_model_data_count_offset", 0xF62086, "488b83", 4),
+        ("placed_owned_offset", 0xA7B252, "0fb687", 4),
+        ("placed_owned_offset", 0xD536F1, "0fb680", 4),
+        ("entry_ticks_offset", 0xDB161F, "8b91", 4),
+        ("entry_target_offset", 0xDB16B1, "448b8b", 4),
+        ("controlled_machine_offset", 0xDB1E23, "89b3", 4),
+        ("control_mode_offset", 0xDB1E19, "c783", 4),
+        ("dispatch_pending_offset", 0x10BF406, "4983ba", 4),
+        ("dispatch_targets_offset", 0x10BF410, "498b92", 4),
+        ("dispatch_effect_offset", 0x10BF57A, "4180ba", 4),
+        ("tow_parent_offset", 0x109C827, "488b9a", 4),
+        ("tow_parent_offset", 0x10B71C2, "4c8b82", 4),
+        ("excavator_virtual_offset", 0x10E8357, "488b40", 1),
+        ("excavator_tool_virtual_offset", 0x10E841D, "488b80", 4),
+        ("work_attachment_virtual_offset", 0xD13F5B, "488b80", 4),
+        ("hitch_eye_virtual_offset", 0x11EA1AD, "488b80", 4),
+        ("carried_vehicle_virtual_offset", 0xD0CE84, "488b80", 4),
+        ("hitchable_machines_offset", 0x11EA11F, "488b99", 4),
+        ("hitchable_machines_offset", 0x10B6C4F, "4c8b8b", 4),
+        ("hitchable_machines_count_offset", 0x11EA126, "488b81", 4),
+        ("hitchable_machines_count_offset", 0x10B6C48, "488b83", 4),
+        ("fit_work_tool_virtual_offset", 0x10EC90C, "488b58", 1),
+        ("hitch_holder_virtual_offset", 0x109C861, "488b42", 1),
+        ("physics_world_offset", 0x10EC932, "498d97", 4),
+        ("physics_world_offset", 0x10E8455, "498d97", 4),
+        ("terrain_rect_offset", 0x10DBC6C, "448b85", 4),
+        ("terrain_cell_size_offset", 0x97CC17, "c4c17a109e", 4),
     ):
-        image.match(rva, bytes.fromhex(opcode) + struct.pack("<I", value(name)))
+        image.match(rva, bytes.fromhex(opcode) + value(name).to_bytes(size, "little"))
     for rva, code in (
-        (0xCF1979, "480550010000"),  # Native model key for an item on the hitch registry.
-        (0xD5502B, "4c8b4a08"), (0xD55073, "488b7e28"), (0xD55085, "488b6e20"),
-        (0x12F5802, "488bbc2420090000"), (0x12F3991, "85c04c0f44e6"),
-        (0x12F51D6, "41b9e8641eff"),  # Selected dispatch tab's orange underline.
-        (0x91C1CA, "83f8010f8451090000"),  # Return 1 to close the Station normally.
-        (0x12F4A29, "41b9cdb680ff"), (0x12F52A1, "41b9e8641eff"),  # Boxed Shop faces.
-        (0x12F5947, "41b916a08aff"), (0x12F5B16, "bb16a08aff"),  # Selected card outline and title.
-        (0x12F59D7, "41b90000002d"), (0x12F5A51, "41b9ffffffff"),  # Card shadow and white face.
-        (0x12F5A92, "41b916a08a1e"), (0x12F5AB8, "c744243030000000"),  # Card tint and photo corners.
-        (0x17CADD7, "488b8020160000c6800b01000001488b8020030000"),
-        (0xACA8B4, "488b8c24f00700004d89f84889da"),  # Inner toolbar keeps the native Site argument.
-        (0xAAE0B7, "c744242800000000440fb6c6"),  # Stock row continues with another action.
-        (0x98C73E, "84c00f85a20300008b842420050000"),  # Terrain switches on the post-hook event type.
-        (0x9091C1, "4c89e14c8b842488020500488b942470020500"),  # Site is the first argument to the load call.
-        (0xF6B678, "80bc2463020000000f85755b0000"),  # Native load branches to save apply only on resume.
-        (0x11FC750, "486350044c89c9"), (0x11FC770, "48635004448b40084c89c9"),  # Local action arguments.
-        (0xD4AFCD, "c783f05401000200000089b3ec540100"),  # Driver selects a controlled machine.
-        (0xD4BA75, "89b084110000899080110000"),  # Passenger seat and target writes.
-        (0xD4A714, "48b800000000ffffffff48898330580100"),  # Timer and index cancel together.
-        (0x108CFD7, "488d4f20488b14d8"), (0x10939C4, "4c8d7520"),  # Model ID through save and registry.
-        (0xEFCCF9, "498b4424084885c0744d4883f805"),  # Native site uses the same leading string for stock class.
-        (0xCB9FE7, "83b9f054010002"), (0xCBA0C9, "8b8080110000c1e81f"),  # On foot, including passenger exit.
-        (0x105F0B0, "48c70100000000"),  # Removal clears stable roster slots.
-        (0xD55073, "488b7e28"), (0xD550A8, "8b4640"), (0xD550C5, "0fb74644"),  # Order option and flags.
-        (0xD54875, "4883bc24d8000000000f8416010000"), (0xD5499A, "bdffffffff"),  # Empty option skips fitting.
-        (0xCF01DA, "488b40" + f'{value("hitch_holder_virtual_offset"):02x}'),  # Native tow queries the live hitch holder.
-        (0x1ACE750, "488d81f00f0000c3"), (0x1C09FD0, "488d8110f0ffffc3"),  # Eye and machine are distinct pointers.
-        (0x105D472, "4c8b82" + struct.pack("<I", value("tow_parent_offset")).hex()),  # Removal checks the incoming parent.
-        (0x526C09, "48c780" + struct.pack("<I", value("tow_parent_offset")).hex() + "00000000"),  # Unlink clears the tail.
-        (0x1160201, "31d24c89f1"),  # Main simulation calls the native departure pass with the live Site.
-        (0xDE7514, "498b0cd14885c97413"), (0xDF4DCE, "83f8ff0f84b90d0000"),  # Stock chains handle a missing machine slot.
-        (0x1262601, "488d0d6af3ae00"), (0x12F2B4B, "488d0dc475a600"),
+        # Site Register path rows, refusal and command flags
+        (0x12E800D, "488b28488b4008488d0480488d44c500"),
+        (0x12EA89B, "486393c8020000"),
+        (0x12EAFA2, "41884740"),
+        # Native order defaults, followed by Despawn clearing the low byte and setting the slot.
+        (0x1361833, "c784248002000001000001c684248402000001c7842488020000ffffffffc684248c02000000"),
+        (0x1361873, "c6842480020000008b0389842488020000"),
+        # Local, remote and site owner classes in the native row builder.
+        (0x1358831, "c684248801000000"),
+        (0x13587D5, "c684248801000001"),
+        (0x135757E, "c684248801000003"),
+        # Native On Site list uses the owner's name from the row at +0x30.
+        (0x135F1A8, "4c8b4f384c8b4730"),
+        # Station wrapper, selection and detail row
+        (0x1375426, "e9e57fffff"),
+        (0x136E211, "85c0480f44ef"),
+        (0x13607DB, "488b9c2480030000488bac2488030000488b4310488b7308"),
+        (0x97DF89, "83f8010f84cd0e0000"),
+        # Tab and card colors
+        (0x136E246, "41b9e8641eff"),
+        (0x13701F1, "41b9cdb680ff"),
+        (0x13707C9, "41b916a08aff"),
+        (0x1370856, "41b90000002d"),
+        (0x137090F, "41b916a08a1e"),
+        (0x13709A5, "bd16a08aff"),
+        (0x1370FAE, "41b9e8641eff"),
+        # Ownership counts and capacity
+        (0x10E5B23, "498b86b0030000"),
+        (0x10DDC28, "488bb8d0030000"),
+        (0x10DDCF5, "4c39a0d8030000"),
+        # Vehicles creates a new copy, On Site addresses the selected machine.
+        (0x136439B, "c68424dc02000001"),
+        (0x13616CE, "448b030fb64328c6842482020000014489842488020000"),
+        (0x1361873, "c6842480020000008b0389842488020000"),
+        (0x1357574, "803c02000f85780e0000c684248801000003"),
+        (0x13583F6, "397424300f842d040000"),
+        (0x1355C09, "4c8bbb80020000"),
+        (0x1355C30, "4c8bab78020000"),
+        (0x1341820, "4881c6c0000000"),
+        (0x134182C, "807e2800"),
+        (0x1358839, "8984248c010000"),
+        (0x1358831, "c684248801000000"),
+        # Order key, equipment choice and delivery flags
+        (0xD7A84D, "4c8b4608"),
+        (0xD7A86A, "4c8b4628"),
+        (0xD7A87C, "488b5620"),
+        (0xD7A885, "8b4640"),
+        (0xD7A895, "0fb64644"),
+        (0xD7A89F, "8b4648"),
+        (0xD7A8A8, "0fb6464c"),
+        # Driver and passenger arguments, control selection
+        (0x124CE60, "486350044c89c9"),
+        (0x124CE80, "48635004448b40084c89c9"),
+        (0xDB1E19, "c783605b01000200000089b35c5b0100"),
+        # Removal refusal and departure pass
+        (0x109D7AF, "e9bcf5ffff"),
+        (0x11B3F68, "e8a3a7baff"),
+        # ImGui context and allocator
+        (0x1844050, "488b05d166a700488b8020160000c6800b01000001"),
+        (0x18366A0, "48890dd1ef4e00488915c2ef4e004c8905eb40a800"),
+        # Editor, load and profile hooks
+        (0xB32DE1, "888424b7000000"),
+        (0xB14842, "c744242800000000"),
+        (0x9F33AE, "84c0"),
+        (0x96A03E, "488b8c24280f0500"),
+        (0x96A47D, "31d2"),
     ):
         image.match(rva, bytes.fromhex(code))
-    image.match(0x1D5B880, struct.pack("<4f", 42 / 255, 35 / 255, 24 / 255, 1.0))
-    image.match(0x1D5B890, struct.pack("<4f", 179 / 255, 58 / 255, 43 / 255, 1.0))
-    image.match(0x1D51972, b"esc card\0")
-    image.match(0x1D5A116, b"station board\0")
-    image.call(0xCEAC01, value("find_rva"), 0xCEABE0)
-    image.call(0xCF2C81, value("insert_rva"), 0xCF2B70)
-    image.call(0x12F5F4B, value("measure_rva"), 0x12F2980)
-    image.call(0x12F5AF1, value("image_rva"), 0x12F2980)
-    image.call(0x91CB2C, 0x8E82B0, 0x909040)
-    image.call(0x917BAA, 0xB0F850, 0x909040)  # Native profile saves credits and class records together.
-    image.call(0x918C78, 0xB0F850, 0x909040)  # Site exit uses the same serializer.
-    image.call(0xABA7B3, 0xA1A1F0, 0xAB9F90)  # Selected-machine info in the native selection panel.
-    image.call(0xA1AAB4, 0x18709A0, 0xA1A1F0)  # The native checkbox applies undoable placement edits.
-    image.call(0xF2F3B4, 0x6C09A0, 0xF2EC30)  # Resolve the editor's fitted attachment before writing its catalog ID.
-    image.call(0x108EAF7, value("destroy_string_rva"), hooks[0x1090DCA])
-    image.call(0x108EB35, value("delete_rva"), hooks[0x1090DCA])
-    image.call(0x108CFDF, 0x1BCAB70, hooks[0x1090DCA])  # Copy the placed model's string into the save model slot.
-    image.call(0x108CFC7, value("saved_spawn_rva"), hooks[0x1090DCA])  # The collector writes the model key for a spawned slot.
-    image.call(0x10939DB, 0x40CC30, hooks[0xF71224])  # Restore resolves that model slot by registry ID.
-    image.call(0xCECDF9, value("removal_refusal_rva"), value("roster_tick_rva"))
-    image.call(0x105030B, value("removal_group_rva"), value("removal_refusal_rva"))
-    image.call(0x1050276, value("occupied_rva"), value("removal_refusal_rva"))
-    image.call(0x105D596, value("detach_from_tug_rva"), 0x105C580)
-    image.call(0x1046BD7, value("carrier_rva"), value("detach_from_tug_rva"))
-    image.call(0x1046C76, value("excavator_rva"), value("detach_from_tug_rva"))
-    image.call(0x1046C93, value("pin_hitch_rva"), value("detach_from_tug_rva"))
-    image.call(0xCF01AC, 0xCA61D0, 0xCF0170)
-    image.call(0xD47B85, 0xCA61D0, 0xD47B40)
-    image.match(0x1D292B0, b"%s: tiltrotator set-down let go after %d ticks at tick %d\0")
-    image.call(0x11671F7, 0xDF2800, 0x1160040)  # Native chain update runs after the removal hook.
-    image.call(0xDF4DC3, 0xDE74F0, 0xDF2800)
-    image.call(0xDF5BED, 0xDE8140, 0xDF2800)
-    image.call(0x105C639, value("removal_group_rva"), 0x105C580)
-    image.call(0x105FA22, value("player_actor_rva"), value("remove_vehicle_rva"))
-    image.call(0x105FA6E, value("removal_head_rva"), value("remove_vehicle_rva"))
-    image.call(0x105FBA2, 0x1050DF0, value("remove_vehicle_rva"))  # Native seating/target cleanup.
-    image.call(0x105FBAD, 0x105C580, value("remove_vehicle_rva"))
-    image.call(0x1066AD1, value("station_slot_rva"), 0x1066AB0)
-    image.call(0x1066B87, value("station_return_refusal_rva"), 0x1066AB0)
-    image.call(0x1050D51, value("vehicle_player_rva"), value("station_return_refusal_rva"))
-    image.call(0x105F078, 0x1059F90, 0x105C580)  # Return machine to its native class pool.
-    jump_table = 0x1D4A714
-    for action, target in ((1, 0x11FC6DB), (8, 0x11FC750), (9, 0x11FC770)):
+    image.match(0x1E57BE0, struct.pack("<4f", 42 / 255, 35 / 255, 24 / 255, 1.0))
+    image.match(0x1E57BF0, struct.pack("<4f", 179 / 255, 58 / 255, 43 / 255, 1.0))
+    image.match(0x1E4D190, b"esc card\0")
+    image.match(0x1E56920, b"station board\0")
+    # Save restore and native attachment fitting
+    image.call(0x10E6A7B, value("spawn_vehicle_rva"), 0x10E3150)
+    image.call(0x10EC91A, value("work_tool_rva"), 0x10E3150)
+    image.call(0x10E845F, value("fit_excavator_tool_rva"), 0x10E3150)
+    # Profile, site collection and ownership strings
+    image.call(0x97A21A, 0xB6EA10, 0x969D30)
+    image.call(0x97B7F6, 0xB6EA10, 0x969D30)
+    image.call(0x10DDC53, value("destroy_string_rva"), 0x10DB020)
+    image.call(0x10DDCDC, value("next_node_rva"), 0x10DB020)
+    image.call(0x10DEB9E, value("saved_spawn_rva"), 0x10DB020)
+    image.call(0x10DEBB6, 0x1CB6910, 0x10DB020)
+    image.call(0xD4ABF1, value("find_rva"), 0xD4ABD0)
+    image.call(0xD54E81, value("insert_rva"), 0xD54D70)
+    # Station and editor
+    image.call(0x13740DD, value("station_slot_rva"), 0x136D410)
+    image.call(0x1370E5B, value("measure_rva"), 0x136D410)
+    # The owned badges must remain on the two card images that precede
+    # the native per-model deployment counts.
+    image.call(0x13713BB, 0x13417D0, 0x136D410)
+    image.call(0x1373272, 0x13417D0, 0x136D410)
+    image.call(0xB2E891, 0xA7A9A0, 0xB2E0B0)
+    image.call(0xA7B277, 0x18E9C20, 0xA7A9A0)
+    image.call(0xF96F13, 0x738530, 0xF96880)
+    # Station fitted tool lookup and excavator controls
+    image.call(0x1357595, value("fitted_slot_rva"), 0x1355BC0)
+    image.call(0x1357610, value("excavator_body_rva"), 0x1355BC0)
+    image.call(0x1357626, value("rotator_rva"), 0x1355BC0)
+    image.call(0xD7EF89, value("rotator_refusal_rva"), 0xD7DA50)
+    image.call(0xD7EFBF, value("set_rotator_rva"), 0xD7DA50)
+    # Native removal, occupancy, hitch and roster
+    image.call(0x10B969B, value("player_actor_rva"), value("remove_vehicle_rva"))
+    image.call(0x10B96E6, value("removal_head_rva"), value("remove_vehicle_rva"))
+    image.call(0x135753F, value("vehicle_player_rva"), 0x1355BC0)
+    image.call(0x1357562, value("owner_root_rva"), 0x1355BC0)
+    image.call(0x10B9736, value("vehicle_player_rva"), value("remove_vehicle_rva"))
+    image.call(0x10B978C, 0x109D8A0, value("remove_vehicle_rva"))
+    image.call(0x10B9797, 0x10B6440, value("remove_vehicle_rva"))
+    # The same removal path queues the slot and model on a multiplayer host.
+    image.call(0x10B64B4, 0x10AEAC0, 0x10B6440)
+    image.call(0x10AEBAD, 0x1A8D8D0, 0x10AEAC0)
+    image.call(0x109CD86, value("occupied_rva"), value("removal_refusal_rva"))
+    image.call(0x109CE1B, value("removal_group_rva"), value("removal_refusal_rva"))
+    image.call(0x10B64C7, value("removal_group_rva"), 0x10B6440)
+    image.call(0x10B72F6, value("detach_from_tug_rva"), 0x10B6440)
+    image.call(0x109C837, value("carrier_rva"), value("detach_from_tug_rva"))
+    image.call(0x109C976, value("pin_hitch_rva"), value("detach_from_tug_rva"))
+    image.call(0x10BF6BC, value("station_return_refusal_rva"), 0x10BF3A0)
+    image.call(0x10B8E3D, 0x10B3F80, 0x10B6440)
+    image.call(0x11B8B8B, 0xE44650, 0x11B3E80)
+    image.call(0xD5EE9F, value("removal_group_rva"), value("roster_tick_rva"))
+    image.call(0xD5EF0D, value("occupied_rva"), value("roster_tick_rva"))
+    jump_table = 0x1E45E58
+    for action, target in ((1, 0x124CDEB), (8, 0x124CE60), (9, 0x124CE80)):
         image.match(jump_table + 4 * action, struct.pack("<i", target - jump_table))
-    for call, callee, parent in ((0x109C03F, 0xD49FB0, hooks[0xF71224]), (0x906A15, 0xD4BBB0, 0x9059A0),
-                                  (0xF5401D, 0xD4B900, 0xF51800), (0xF5410E, 0xD49FB0, 0xF51800)):
+    # Leave native exit, scripted entry, restore, peer editor and deferred register calls alone.
+    for call, callee, parent in (
+        (0x967B28, 0xDB2960, 0x9669F0),
+        (0x10EC718, 0xDB0A80, 0x10E3150),
+        (0xFAE520, 0xDB26C0, 0xFAC0E0),
+        (0xFAFFC1, 0xDB0A80, 0xFAC0E0),
+        (0xFB07B2, 0xDB0A80, 0xFAC0E0),
+        (0x9F3D92, 0xB32C80, 0x9F1210),
+        (0xB14819, 0xB03B20, 0xB13D90),
+        (0x9F3161, 0x19031C0, 0x9F1210),
+        (0x12EAF44, 0x12D0180, 0x12E7070),
+        (0x12EC62C, 0x12D3C40, 0x12E7070),
+        (0x12D101E, 0x18B8BB0, 0x12D0180),
+        (0x12D22BB, 0x18B8BB0, 0x12D0180),
+        (0x12D4CC2, 0x18B8BB0, 0x12D3C40),
+        (0x12D546A, 0x18B8BB0, 0x12D3C40),
+    ):
         if call in hooks:
-            raise ValueError(f"Vehicle entry hook overlaps a native restore, exit, or scripted action at {call:#x}")
-        image.call(call, callee, parent)
-    # These adjacent editor hooks are owned by Land Ownership or the game.
-    # Paid Vehicles leaves them available in either plugin load order.
-    for call, callee, parent in ((0x98D25D, 0xACA770, 0x98A8D0), (0xAAE08E, 0xA9A750, 0xAACF50),
-                                  (0x98C4E1, 0x1889F40, 0x98A8D0)):
-        if call in hooks:
-            raise ValueError(f"Editor hook overlaps peer mod at {call:#x}")
+            raise ValueError(f"Unexpected overlapping hook at {call:#x}")
         image.call(call, callee, parent)
 
     manifest = (ROOT / "package/paid_vehicles/mod.toml").read_text(encoding="utf-8")

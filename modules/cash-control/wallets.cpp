@@ -528,39 +528,15 @@ ProfileCash read_cash(const fs::path& profile_file) {
     return parse_profile_cash(read_optional(profile_file), profile_file);
 }
 
-double open_wallet(const fs::path& profile_file, const std::string& key, const fs::path& local_map, double starting_cash) {
-    auto profile = read_optional(profile_file);
-    auto cash = parse_profile_cash(profile, profile_file);
-    if (const auto saved = cash.balance(key)) return *saved;
-
-    const bool grouped = key.compare(0, cash_group_prefix.size(), cash_group_prefix) == 0 ||
-                         key.compare(0, vehicle_group_prefix.size(), vehicle_group_prefix) == 0;
-    const auto starting_key = std::string_view(key).substr(0, key.find("/run/"));
-    const auto seed = grouped ? read_group_cash(local_map, starting_key).value_or(0) : starting_cash;
-    // Commit the initial balance before play starts so a second site cannot seed the same wallet.
-    cash.balances.emplace(key, seed);
-    if (profile.empty()) profile.insert("start", 1);
-    profile.insert_or_assign("cash_control", balance_table(cash.balances));
-    replace_file(profile_file, encode(profile));
-    write_wallet_backup(profile_file, cash.balances);
-    return seed;
-}
-
-std::string profile_payload(std::string_view native_payload, ProfileCash& cash, std::string_view key) {
+std::string profile_payload(std::string_view native_payload, const ProfileCash& cash, bool scoped) {
     auto profile = toml::parse(native_payload);
     if (profile["start"].value_exact<int64_t>() != 1 || (profile.contains("classes") && !profile["classes"].is_array()))
         throw std::runtime_error("Unexpected native ownership payload");
-    cash.balances.insert_or_assign(std::string(key), credits(profile));
-    profile.insert_or_assign("credits", cash.legacy);
-    profile.insert_or_assign("cash_control", balance_table(cash.balances));
+    credits(profile); // Reject invalid native amounts.
+    if (scoped) profile.insert_or_assign("credits", cash.legacy);
+    // Preserve import sources for other, unopened saves. Never update them from gameplay.
+    if (!cash.balances.empty()) profile.insert_or_assign("cash_control", balance_table(cash.balances));
     return encode(profile);
 }
 
-void write_wallet_backup(const fs::path& profile_file, const Wallets& balances) noexcept {
-    try {
-        replace_file(backup_path(profile_file), encode(balance_table(balances)));
-    } catch (const std::exception& error) {
-        framework::log(framework::LogLevel::warning, "cash", "Wallet saved, but its recovery copy could not be written: %s", error.what());
-    }
-}
 } // namespace cash_control
