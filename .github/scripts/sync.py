@@ -14,6 +14,7 @@ MODULES = {
     "dynamic-missions": "Dynamic Missions",
     "save-manager": "Save Manager",
     "land-ownership": "Land Ownership",
+    "editor-vehicles": "Editor Vehicles",
 }
 OWNER = "ChickenHacker1"
 MODULE_PATHS = {"main": "modules", "development": "Career Overhaul/modules"}
@@ -102,12 +103,16 @@ def snapshot(branch, base):
         rows.append(f"| [{name}](./{folder}/) | `{version}` | {download} | {source} |")
         entries.append(f"040000 tree {oid}\t{folder}")
 
+    github_releases = set()
     for folder, name in MODULES.items():
         repo = f"{OWNER}/Dirt-Town-{name.replace(' ', '-')}"
         url = f"https://github.com/{repo}"
         if public:
             tag = latest_release(repo)
             if tag is None:
+                if nexus.get(folder, {}).get("tree"):
+                    # Keep the verified Nexus source until the first full GitHub release.
+                    continue
                 if git("ls-tree", base, "--", f"{path}/{folder}"):
                     raise RuntimeError(f"{repo} no longer lists a full release. Keeping existing snapshots.")
                 continue
@@ -124,13 +129,14 @@ def snapshot(branch, base):
             if source_version(oid, folder) != tag.removeprefix("v"):
                 raise RuntimeError(f"{repo} release {tag} does not match its manifest")
             add_release(folder, name, oid, f"{source} · [`{commit[:8]}`]({url}/commit/{commit})")
+            github_releases.add(folder)
         else:
             entries.append(f"040000 tree {oid}\t{folder}")
             rows.append(f"| [{name}](./{folder}/) | {source} | [`{commit[:8]}`]({url}/commit/{commit}) |")
 
-    # Nexus-only modules have no separate GitHub release ref. Preserve the reviewed source.
+    # A development repository may exist before a GitHub release does.
     for folder, record in nexus.items():
-        if folder in MODULES:
+        if folder in github_releases:
             continue
         oid = git("rev-parse", "--verify", f"{base}:{path}/{folder}")
         if oid != record["tree"] or source_version(oid, folder) != record["version"]:
